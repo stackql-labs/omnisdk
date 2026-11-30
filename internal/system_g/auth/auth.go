@@ -89,13 +89,19 @@ type AuthStruct struct {
 	// Successor is a further method applied after this one, e.g. a second API-key header.
 	Successor *AuthStruct `json:"successor,omitempty"`
 
-	// OAuth2 token exchange (client_credentials for Azure/Entra & generic OIDC).
-	Scopes             []string `json:"scopes,omitempty"`
-	TokenURL           string   `json:"token_url,omitempty"`
-	ClientID           string   `json:"client_id,omitempty"`     // inline; else ClientIDEnvVar
-	ClientSecret       string   `json:"client_secret,omitempty"` // inline; else ClientSecretEnvVar
-	ClientIDEnvVar     string   `json:"client_id_env_var,omitempty"`
-	ClientSecretEnvVar string   `json:"client_secret_env_var,omitempty"`
+	// OAuth2 client credentials and authorization code grants.
+	Scopes                 []string `json:"scopes,omitempty"`
+	TokenURL               string   `json:"token_url,omitempty"`
+	AuthorizationURL       string   `json:"authorization_url,omitempty"`
+	AuthorizationURLEnvVar string   `json:"authorization_url_env_var,omitempty"`
+	TokenURLEnvVar         string   `json:"token_url_env_var,omitempty"`
+	RedirectURI            string   `json:"redirect_uri,omitempty"`
+	RedirectURIEnvVar      string   `json:"redirect_uri_env_var,omitempty"`
+	ScopesEnvVar           string   `json:"scopes_env_var,omitempty"`
+	ClientID               string   `json:"client_id,omitempty"`     // inline; else ClientIDEnvVar
+	ClientSecret           string   `json:"client_secret,omitempty"` // inline; else ClientSecretEnvVar
+	ClientIDEnvVar         string   `json:"client_id_env_var,omitempty"`
+	ClientSecretEnvVar     string   `json:"client_secret_env_var,omitempty"`
 }
 
 // Parse reads an AuthStruct from JSON.

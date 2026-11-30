@@ -1,0 +1,26 @@
+{
+  "realm": "omni-test",
+  "enabled": true,
+  "clients": [
+    {
+      "clientId": "omni",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:8765/callback"],
+      "attributes": {"pkce.code.challenge.method": "S256"}
+    }
+  ],
+  "users": [
+    {
+      "username": "omni-test",
+      "enabled": true,
+      "email": "omni-test@example.invalid",
+      "firstName": "Omni",
+      "lastName": "Test",
+      "credentials": [{"type": "password", "value": "omni-test-password", "temporary": false}]
+    }
+  ]
+}
