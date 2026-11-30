@@ -6,6 +6,8 @@ import "net/url"
 // execution uses Auth; hosts translate this input without carrying database
 // configuration into the SDK.
 type AuthConfig struct {
+	Federation *FederationConfig `json:"federation,omitempty" yaml:"federation,omitempty"`
+
 	Scopes                  []string   `json:"scopes,omitempty" yaml:"scopes,omitempty"`
 	Type                    string     `json:"type" yaml:"type"`
 	ValuePrefix             string     `json:"valuePrefix" yaml:"valuePrefix"`

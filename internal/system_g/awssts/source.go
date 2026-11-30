@@ -40,6 +40,7 @@ type flight struct {
 type source struct {
 	config      Config
 	base        facade.AWSCredentialSource
+	assertion   func(context.Context) (string, error)
 	now         func() time.Time
 	mu          sync.Mutex
 	credentials facade.AWSCredentials
@@ -56,6 +57,19 @@ func New(config Config, base facade.AWSCredentialSource, now func() time.Time) (
 	if base == nil {
 		return nil, fmt.Errorf("STS source credentials are required")
 	}
+	return newSource(config, base, nil, now)
+}
+
+// NewWebIdentity exchanges an external JWT for AWS role credentials.
+func NewWebIdentity(config Config, assertion func(context.Context) (string, error)) (facade.AWSCredentialSource, error) {
+	if assertion == nil || config.ExternalID != "" {
+		return nil, fmt.Errorf("STS web identity requires an assertion source and cannot use an external ID")
+	}
+	return newSource(config, nil, assertion, nil)
+}
+
+func newSource(config Config, base facade.AWSCredentialSource,
+	assertion func(context.Context) (string, error), now func() time.Time) (facade.AWSCredentialSource, error) {
 	if !roleARN.MatchString(config.RoleARN) {
 		return nil, fmt.Errorf("STS role ARN must identify an IAM role")
 	}
@@ -82,7 +96,7 @@ func New(config Config, base facade.AWSCredentialSource, now func() time.Time) (
 	if now == nil {
 		now = time.Now
 	}
-	return &source{config: config, base: base, now: now}, nil
+	return &source{config: config, base: base, assertion: assertion, now: now}, nil
 }
 
 func (s *source) Retrieve(ctx context.Context) (facade.AWSCredentials, error) {
@@ -150,11 +164,17 @@ func (e transportError) Error() string { return "STS AssumeRole request failed" 
 func (e transportError) Unwrap() error { return e.cause }
 
 func (s *source) request(ctx context.Context) (facade.AWSCredentials, error) {
-	credentials, err := s.base.Retrieve(ctx)
-	if err != nil {
-		return facade.AWSCredentials{}, err
+	action := "AssumeRole"
+	values := url.Values{"Version": {"2011-06-15"}, "RoleArn": {s.config.RoleARN}, "RoleSessionName": {s.config.SessionName}}
+	if s.assertion != nil {
+		action = "AssumeRoleWithWebIdentity"
+		assertion, err := s.assertion(ctx)
+		if err != nil {
+			return facade.AWSCredentials{}, err
+		}
+		values.Set("WebIdentityToken", assertion)
 	}
-	values := url.Values{"Action": {"AssumeRole"}, "Version": {"2011-06-15"}, "RoleArn": {s.config.RoleARN}, "RoleSessionName": {s.config.SessionName}}
+	values.Set("Action", action)
 	if s.config.ExternalID != "" {
 		values.Set("ExternalId", s.config.ExternalID)
 	}
@@ -167,9 +187,18 @@ func (s *source) request(ctx context.Context) (facade.AWSCredentials, error) {
 		return facade.AWSCredentials{}, fmt.Errorf("invalid STS request")
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
-	signer := awsv4.NewSigV4Signer(s.config.Region, "sts", awsv4.Credentials{AccessKeyID: credentials.AccessKeyID, SecretAccessKey: credentials.SecretAccessKey, SessionToken: credentials.SessionToken}, false)
-	if err := signer.Sign(request, payload, s.now()); err != nil {
-		return facade.AWSCredentials{}, err
+	if s.base != nil {
+		credentials, err := s.base.Retrieve(ctx)
+		if err != nil {
+			return facade.AWSCredentials{}, err
+		}
+		signer := awsv4.NewSigV4Signer(s.config.Region, "sts", awsv4.Credentials{
+			AccessKeyID: credentials.AccessKeyID, SecretAccessKey: credentials.SecretAccessKey,
+			SessionToken: credentials.SessionToken,
+		}, false)
+		if err := signer.Sign(request, payload, s.now()); err != nil {
+			return facade.AWSCredentials{}, err
+		}
 	}
 	if err := facade.CheckTransport(ctx, "transport/http/"+request.URL.Host, request.Method); err != nil {
 		return facade.AWSCredentials{}, err
@@ -193,22 +222,27 @@ func (s *source) request(ctx context.Context) (facade.AWSCredentials, error) {
 		if errorCode.MatchString(failure.Error.Code) {
 			code = failure.Error.Code
 		}
-		return facade.AWSCredentials{}, fmt.Errorf("STS AssumeRole rejected: status %d, code %s", response.StatusCode, code)
+		return facade.AWSCredentials{}, fmt.Errorf("STS %s rejected: status %d, code %s", action, response.StatusCode, code)
+	}
+	type resultCredentials struct {
+		Credentials struct {
+			AccessKeyID     string `xml:"AccessKeyId"`
+			SecretAccessKey string
+			SessionToken    string
+			Expiration      string
+		}
 	}
 	var result struct {
-		Result struct {
-			Credentials struct {
-				AccessKeyID     string `xml:"AccessKeyId"`
-				SecretAccessKey string
-				SessionToken    string
-				Expiration      string
-			}
-		} `xml:"AssumeRoleResult"`
+		Role        resultCredentials `xml:"AssumeRoleResult"`
+		WebIdentity resultCredentials `xml:"AssumeRoleWithWebIdentityResult"`
 	}
 	if xml.Unmarshal(body, &result) != nil {
 		return facade.AWSCredentials{}, fmt.Errorf("STS returned malformed credential XML")
 	}
-	raw := result.Result.Credentials
+	raw := result.Role.Credentials
+	if s.assertion != nil {
+		raw = result.WebIdentity.Credentials
+	}
 	expiration, err := time.Parse(time.RFC3339, raw.Expiration)
 	if err != nil || !expiration.After(s.now()) || raw.AccessKeyID == "" || raw.SecretAccessKey == "" || raw.SessionToken == "" {
 		return facade.AWSCredentials{}, fmt.Errorf("STS returned incomplete or expired credentials")

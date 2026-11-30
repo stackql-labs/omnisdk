@@ -106,3 +106,43 @@ handles browser sign-in and token refresh. `omnicli` accepts the resulting acces
    if you need to replace its login session.
 
 [Azure CLI access tokens](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token)
+
+### Workload federation
+
+Set `federation` on the provider's `Auth` (or shared `AuthConfig`). For example, pass the
+following args to `omnicli doc-run` for an AWS resource in Bitbucket Pipelines.
+
+```json
+{
+  "auth_by_provider": {
+    "aws": {
+      "federation": {
+        "source": "bitbucket",
+        "target": "aws",
+        "role_arn_env_var": "OMNI_AWS_ROLE_ARN",
+        "region": "us-east-1"
+      }
+    }
+  }
+}
+```
+
+The source and target select a built-in credential chain. Omni obtains and renews credentials
+at dispatch for the dependent HTTP request. A failed credential exchange prevents the API request.
+
+| Workload source | Required input |
+| --- | --- |
+| `github` | `audience` and a GitHub Actions job with `id-token: write` |
+| `gitlab` or `env` | `token_env_var`, the name of the variable containing the assertion |
+| `kubernetes` or `file` | `token_file` or `token_file_env_var`, pointing to the projected token |
+| `bitbucket` | A pipeline step with `oidc: true`. Defaults to `BITBUCKET_STEP_OIDC_TOKEN` |
+| `keycloak` or `client_credentials` | `issuer_token_url`, `issuer_client_id_env_var`, and `issuer_client_secret_env_var`. Configure the issuer to include the audience the target expects |
+
+Choose `target: aws` with `role_arn` (or `role_arn_env_var`) and `region`. For `target: gcp`,
+set `google_audience` to the workload identity pool provider resource and optionally set
+`google_service_account` for impersonation. For `target: entra`, set `tenant`, `client_id`,
+and any API `scopes` on the enclosing auth object. In each case configure the cloud to trust
+the issuer and the intended workload claims.
+
+The Keycloak Robot suite signs in a user and tests a separate workload client against a real
+local issuer. Cloud exchanges are mocked.
