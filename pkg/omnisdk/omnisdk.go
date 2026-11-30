@@ -1810,6 +1810,11 @@ var envRef = regexp.MustCompile(`\{\{\s*\.__env__([A-Za-z_][A-Za-z0-9_]*)\s*\}\}
 // expandEnv fills {{ .__env__NAME }} from the environment. An unset variable is an error: a token
 // URL with a hole in it names a different endpoint, not a default one.
 func expandEnv(s string) (string, error) {
+	out, err := expandEnvReferences(s)
+	return strings.Join(strings.Fields(out), ""), err
+}
+
+func expandEnvReferences(s string) (string, error) {
 	var missing []string
 	out := envRef.ReplaceAllStringFunc(s, func(m string) string {
 		name := envRef.FindStringSubmatch(m)[1]
@@ -1822,7 +1827,7 @@ func expandEnv(s string) (string, error) {
 	if len(missing) > 0 {
 		return "", fmt.Errorf("unset environment variable(s) %v", missing)
 	}
-	return strings.Join(strings.Fields(out), ""), nil
+	return out, nil
 }
 
 // authOf returns the credential resolved for the provider at hand, or a zero Auth when it was given

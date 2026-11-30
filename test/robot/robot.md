@@ -63,3 +63,25 @@ group/nginx VM against a strict local API, then verifies stop, termination and l
 It runs the static `resources.json`/`stopped.json` specs and EC2 merge through generic `omnicli` commands.
 It needs the AWS corpus and `build/omnicli`, built automatically by `run.sh`.
 See the [live-run and mock instructions](../../cicd/examples/aws-nginx/README.md).
+
+## Keycloak OAuth authorization code
+
+`keycloak_oauth.robot` starts `quay.io/keycloak/keycloak:26.8.2` on an ephemeral loopback port,
+imports a disposable realm with an S256 PKCE public client and test user, and removes the
+container during teardown. It requires Docker, Go, and Robot Framework. The first run needs
+access to the image registry.
+
+From the repository root, run
+
+```sh
+robot --outputdir test/robot/out/keycloak test/robot/keycloak_oauth.robot
+```
+
+The SDK test submits Keycloak's login form with a cookie jar and passes the redirect parameters
+to Omni. It verifies the initial access token against Keycloak UserInfo, checks that the session
+reuses the cached token, then expires the local copy to exercise a real refresh. It checks that the
+new token also authorizes UserInfo. This requires no external OAuth account or app registration.
+
+For the downstream StackQL integration, reuse the image and realm with the StackQL host that
+integrates Omni. Drive the same authorization redirect, then issue an authenticated query before
+and after refresh through that host. This suite currently runs the Omni SDK check.
