@@ -50,6 +50,70 @@ PKCE, and the code-to-token exchange through `golang.org/x/oauth2`. The code-to-
 during login, before the plan uses the resulting session. The host owns the session lifetime, and
 the session keeps refresh tokens in memory.
 
+#### Set up three-legged OAuth with Keycloak and StackQL
+
+1. Start a local Keycloak server with Docker.
+
+   ```sh
+   docker run --rm -p 127.0.0.1:8080:8080 \
+     -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+     -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
+     quay.io/keycloak/keycloak:26.8.2 start-dev
+   ```
+
+2. Sign in to the local admin console at `http://127.0.0.1:8080/admin`. Create a realm named
+   `omni-test`, a test user with a password, and an OpenID Connect client named `stackql`.
+   Enable **Standard flow**, disable **Client authentication**, require **S256** PKCE, and set
+   the valid redirect URI to `http://127.0.0.1:8765/callback`.
+3. In StackQL's `--auth` configuration, replace `<provider>` with the provider name and use
+   the following settings. For a Keycloak smoke test, the Robot fixture supplies a provider
+   that queries Keycloak UserInfo.
+
+   ```json
+   {
+     "<provider>": {
+       "type": "interactive",
+       "authorization_url": "http://127.0.0.1:8080/realms/omni-test/protocol/openid-connect/auth",
+       "token_url": "http://127.0.0.1:8080/realms/omni-test/protocol/openid-connect/token",
+       "client_id": "stackql",
+       "redirect_uri": "http://127.0.0.1:8765/callback",
+       "scopes": ["openid"]
+     }
+   }
+   ```
+
+4. Run `AUTH LOGIN <provider> INTERACTIVE;`. Open the URL StackQL prints and sign in as the test
+   user. Run the authenticated query in the same StackQL session. StackQL checks the session
+   token before each query and refreshes it when needed.
+
+[Keycloak Docker setup](https://www.keycloak.org/getting-started/getting-started-docker)
+
+#### Use a three-legged OAuth token with omnicli
+
+Browser login and refresh require an OAuth host. `omnicli` accepts the host's access token
+as a bearer credential for one run. For the Keycloak setup above, use the SDK host to obtain
+the token, then supply it to the CLI through the environment.
+
+```sh
+./build/omnicli doc-run /path/to/registry 'stackql_unstable_<provider>.<service>.<resource>' \
+  '{"auth_by_provider":{"<provider>":{"type":"bearer","credentialsenvvar":"OMNI_OAUTH_ACCESS_TOKEN"}}}'
+```
+
+Set `OMNI_OAUTH_ACCESS_TOKEN` to the access token. Replace the registry path, resource address,
+and provider key with your values. Add required resource inputs under `params`.
+
+For a concrete example with an existing Azure account, Azure CLI can act as the OAuth host.
+The signed-in user needs permission to read the storage resources.
+
+```sh
+az login
+AZURE_OIDC_TOKEN="$(az account get-access-token --resource https://management.azure.com/ --query accessToken -o tsv)" \
+  ./build/omnicli blob-audit-shallow-azure-auth \
+  --auth '{"type":"bearer","credentialsenvvar":"AZURE_OIDC_TOKEN"}'
+```
+
+[Azure CLI access tokens](https://learn.microsoft.com/en-us/cli/azure/account#az-account-get-access-token)
+
 #### Planned GetToken exchange
 
 Each authenticated request depends on a local `GetToken` exchange at dispatch time. If the cached
