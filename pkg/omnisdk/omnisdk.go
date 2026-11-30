@@ -117,15 +117,21 @@ type Auth struct {
 	ValuePrefix string `json:"valuePrefix,omitempty"`
 	Name        string `json:"name,omitempty"`
 
-	// OAuth2 / Azure client-credentials.
-	Scopes             []string `json:"scopes,omitempty"`
-	TokenURL           string   `json:"token_url,omitempty"`
-	Tenant             string   `json:"tenant,omitempty"`
-	TenantEnvVar       string   `json:"tenant_env_var,omitempty"` // AZURE_TENANT_ID
-	ClientID           string   `json:"client_id,omitempty"`
-	ClientSecret       string   `json:"client_secret,omitempty"`
-	ClientIDEnvVar     string   `json:"client_id_env_var,omitempty"`     // AZURE_CLIENT_ID
-	ClientSecretEnvVar string   `json:"client_secret_env_var,omitempty"` // AZURE_CLIENT_SECRET
+	// OAuth2 client credentials and authorization code grants.
+	Scopes                 []string `json:"scopes,omitempty"`
+	TokenURL               string   `json:"token_url,omitempty"`
+	AuthorizationURL       string   `json:"authorization_url,omitempty"`
+	AuthorizationURLEnvVar string   `json:"authorization_url_env_var,omitempty"`
+	TokenURLEnvVar         string   `json:"token_url_env_var,omitempty"`
+	RedirectURI            string   `json:"redirect_uri,omitempty"`
+	RedirectURIEnvVar      string   `json:"redirect_uri_env_var,omitempty"`
+	ScopesEnvVar           string   `json:"scopes_env_var,omitempty"`
+	Tenant                 string   `json:"tenant,omitempty"`
+	TenantEnvVar           string   `json:"tenant_env_var,omitempty"` // AZURE_TENANT_ID
+	ClientID               string   `json:"client_id,omitempty"`
+	ClientSecret           string   `json:"client_secret,omitempty"`
+	ClientIDEnvVar         string   `json:"client_id_env_var,omitempty"`     // AZURE_CLIENT_ID
+	ClientSecretEnvVar     string   `json:"client_secret_env_var,omitempty"` // AZURE_CLIENT_SECRET
 
 	// Key placement (api_key / custom): "header" (default) or "query".
 	Location string `json:"location,omitempty"`
@@ -185,6 +191,9 @@ func (a Auth) internal() auth.AuthStruct {
 		Type: a.Type, Credentials: a.Credentials, CredentialsEnvVar: a.CredentialsEnvVar,
 		CredentialsFilePath: a.CredentialsFilePath, ValuePrefix: a.ValuePrefix, Name: a.Name,
 		Scopes: a.Scopes, TokenURL: a.TokenURL, ClientID: a.ClientID, ClientSecret: a.ClientSecret,
+		AuthorizationURL: a.AuthorizationURL, AuthorizationURLEnvVar: a.AuthorizationURLEnvVar,
+		TokenURLEnvVar: a.TokenURLEnvVar, ScopesEnvVar: a.ScopesEnvVar,
+		RedirectURI: a.RedirectURI, RedirectURIEnvVar: a.RedirectURIEnvVar,
 		ClientIDEnvVar: a.ClientIDEnvVar, ClientSecretEnvVar: a.ClientSecretEnvVar,
 		Location: a.Location, Username: a.Username, Password: a.Password,
 		UsernameEnvVar: a.UsernameEnvVar, PasswordEnvVar: a.PasswordEnvVar,
@@ -1810,6 +1819,11 @@ var envRef = regexp.MustCompile(`\{\{\s*\.__env__([A-Za-z_][A-Za-z0-9_]*)\s*\}\}
 // expandEnv fills {{ .__env__NAME }} from the environment. An unset variable is an error: a token
 // URL with a hole in it names a different endpoint, not a default one.
 func expandEnv(s string) (string, error) {
+	out, err := expandEnvReferences(s)
+	return strings.Join(strings.Fields(out), ""), err
+}
+
+func expandEnvReferences(s string) (string, error) {
 	var missing []string
 	out := envRef.ReplaceAllStringFunc(s, func(m string) string {
 		name := envRef.FindStringSubmatch(m)[1]
@@ -1822,7 +1836,7 @@ func expandEnv(s string) (string, error) {
 	if len(missing) > 0 {
 		return "", fmt.Errorf("unset environment variable(s) %v", missing)
 	}
-	return strings.Join(strings.Fields(out), ""), nil
+	return out, nil
 }
 
 // authOf returns the credential resolved for the provider at hand, or a zero Auth when it was given

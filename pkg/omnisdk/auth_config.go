@@ -29,6 +29,12 @@ type AuthConfig struct {
 	Location                string     `json:"location" yaml:"location"`
 	Name                    string     `json:"name" yaml:"name"`
 	TokenURL                string     `json:"token_url" yaml:"token_url"`
+	AuthorizationURL        string     `json:"authorization_url,omitempty" yaml:"authorization_url,omitempty"`
+	AuthorizationURLEnvVar  string     `json:"authorization_url_env_var,omitempty" yaml:"authorization_url_env_var,omitempty"`
+	TokenURLEnvVar          string     `json:"token_url_env_var,omitempty" yaml:"token_url_env_var,omitempty"`
+	RedirectURI             string     `json:"redirect_uri,omitempty" yaml:"redirect_uri,omitempty"`
+	RedirectURIEnvVar       string     `json:"redirect_uri_env_var,omitempty" yaml:"redirect_uri_env_var,omitempty"`
+	ScopesEnvVar            string     `json:"scopes_env_var,omitempty" yaml:"scopes_env_var,omitempty"`
 	GrantType               string     `json:"grant_type" yaml:"grant_type"`
 	ClientID                string     `json:"client_id" yaml:"client_id"`
 	ClientSecret            string     `json:"client_secret" yaml:"client_secret"`
