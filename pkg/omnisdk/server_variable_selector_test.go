@@ -19,14 +19,16 @@ import (
 	"github.com/stackql-labs/omnisdk/pkg/query"
 )
 
-func selectorRegistry(t *testing.T, spec omnisdk.ServerVariableSpec) (string, string) {
+const accountTokenURL = "http://{account_host}/oidc/accounts/{{ .__env__SELECTOR_TEST_ACCOUNT }}/v1/token"
+
+func selectorRegistry(t *testing.T, spec omnisdk.ServerVariableSpec, tokenURL string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
 	version := filepath.Join(root, "selector", "v00.00.00000")
 	if err := os.MkdirAll(filepath.Join(version, "services"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	provider := map[string]any{"id": "selector", "name": "selector", "version": "v00.00.00000", "providerServices": map[string]any{"things": map[string]any{"id": "things:v00.00.00000", "name": "things", "preferred": true, "service": map[string]any{"$ref": "selector/v00.00.00000/services/things.yaml"}}}, "config": map[string]any{"auth": map[string]any{"type": "oauth2", "grant_type": "client_credentials", "token_url": "http://{account_host}/oidc/accounts/{{ .__env__SELECTOR_TEST_ACCOUNT }}/v1/token", "variables": map[string]any{"account_host": spec, "documentation_only": omnisdk.ServerVariableSpec{Default: "ignored.example"}}}}}
+	provider := map[string]any{"id": "selector", "name": "selector", "version": "v00.00.00000", "providerServices": map[string]any{"things": map[string]any{"id": "things:v00.00.00000", "name": "things", "preferred": true, "service": map[string]any{"$ref": "selector/v00.00.00000/services/things.yaml"}}}, "config": map[string]any{"auth": map[string]any{"type": "oauth2", "grant_type": "client_credentials", "token_url": tokenURL, "variables": map[string]any{"account_host": spec, "documentation_only": omnisdk.ServerVariableSpec{Default: "ignored.example"}}}}}
 	doc := map[string]any{"openapi": "3.0.0", "info": map[string]any{"title": "things", "version": "v1"}, "servers": []any{map[string]any{"url": "http://{account_host}", "variables": map[string]any{"account_host": spec}}}, "paths": map[string]any{"/items": map[string]any{"get": map[string]any{"operationId": "list_items", "responses": map[string]any{"200": map[string]any{"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}}}}}}}}}}, "components": map[string]any{"x-stackQL-resources": map[string]any{"items": map[string]any{"name": "items", "methods": map[string]any{"list": map[string]any{"operation": map[string]any{"$ref": "#/paths/~1items/get"}, "response": map[string]any{"mediaType": "application/json", "openAPIDocKey": "200"}}}, "sqlVerbs": map[string]any{"select": []any{map[string]any{"$ref": "#/components/x-stackQL-resources/items/methods/list"}}}}}}}
 	for name, value := range map[string]any{"provider.yaml": provider, "services/things.yaml": doc} {
 		raw, err := json.Marshal(value)
@@ -41,7 +43,7 @@ func selectorRegistry(t *testing.T, spec omnisdk.ServerVariableSpec) (string, st
 }
 
 func TestSelectedAPIAndTokenEndpoint(t *testing.T) {
-	for _, name := range []string{"default", "selector", "direct", "runtime-token-url"} {
+	for _, name := range []string{"default", "selector", "direct", "runtime-token-url", "workspace-token-url"} {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			calls := []string{}
@@ -86,7 +88,13 @@ func TestSelectedAPIAndTokenEndpoint(t *testing.T) {
 				t.Setenv("SELECTOR_TEST_CLOUD", "invalid")
 				expectedAPI, expectedToken = "azure", "azure"
 			}
-			root, version := selectorRegistry(t, spec)
+			tokenURL := accountTokenURL
+			if name == "workspace-token-url" {
+				t.Setenv("SELECTOR_TEST_WORKSPACE_HOST", strings.TrimPrefix(azure.URL, "http://"))
+				tokenURL = "http://{{ .__env__SELECTOR_TEST_WORKSPACE_HOST }}/oidc/v1/token"
+				expectedToken = "azure"
+			}
+			root, version := selectorRegistry(t, spec, tokenURL)
 			selected := ""
 			if name == "runtime-token-url" {
 				t.Setenv("SELECTOR_TEST_CLOUD", "invalid")
@@ -122,8 +130,11 @@ func TestSelectedAPIAndTokenEndpoint(t *testing.T) {
 			observed := append([]string(nil), calls...)
 			mu.Unlock()
 			tokenPath := "/oidc/accounts/account-1/v1/token"
-			if name == "runtime-token-url" {
+			switch name {
+			case "runtime-token-url":
 				tokenPath = "/custom-token"
+			case "workspace-token-url":
+				tokenPath = "/oidc/v1/token"
 			}
 			if len(observed) != 2 || observed[0] != expectedToken+" POST "+tokenPath || observed[1] != expectedAPI+" GET /items" {
 				t.Fatalf("calls=%v", observed)
@@ -164,7 +175,7 @@ func TestTokenSelectorFailsBeforeAnyRequest(t *testing.T) {
 			if name == "invalid-default" {
 				spec.Selector.Default = "missing"
 			}
-			root, _ := selectorRegistry(t, spec)
+			root, _ := selectorRegistry(t, spec, accountTokenURL)
 			_, err := omnisdk.NewSelectFromCatalog(root, "stackql_unstable_selector.things.items", omnisdk.Args{Params: map[string]string{"account_host": "unused.invalid"}, AuthByProvider: map[string]*omnisdk.Auth{"selector": {Type: "client_credentials", ClientID: "client", ClientSecret: "secret"}}})
 			if err == nil || !strings.Contains(err.Error(), "account_host") {
 				t.Fatalf("error=%v", err)
@@ -192,7 +203,7 @@ func TestResolvedSQLScopeOverridesAliasDefaults(t *testing.T) {
 	explicit := api("explicit")
 	defer explicit.Close()
 	host := func(server *httptest.Server) string { return strings.TrimPrefix(server.URL, "http://") }
-	root, _ := selectorRegistry(t, omnisdk.ServerVariableSpec{Default: "ignored"})
+	root, _ := selectorRegistry(t, omnisdk.ServerVariableSpec{Default: "ignored"}, accountTokenURL)
 	described, err := omnisdk.DescribeTable(root, "stackql_unstable_selector.things.items")
 	if err != nil {
 		t.Fatal(err)
