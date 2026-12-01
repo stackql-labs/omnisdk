@@ -11,6 +11,23 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://127.0.0.1:8765/callback"],
       "attributes": {"pkce.code.challenge.method": "S256"}
+    },
+    {
+      "clientId": "omni-workload",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "secret": "omni-workload-secret",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "workload audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {"included.client.audience": "omni-workload", "access.token.claim": "true"}
+        }
+      ]
     }
   ],
   "users": [

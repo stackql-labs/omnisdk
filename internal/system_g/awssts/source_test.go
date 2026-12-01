@@ -267,3 +267,49 @@ func TestSourceCacheSeparatesScopesAndCredentialGenerations(t *testing.T) {
 		t.Fatal("tenancies shared credential source")
 	}
 }
+
+func TestWebIdentityUsesUnsignedRequestAndCachesCredentials(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rejected=%t", rejected), func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.FormValue("Action") != "AssumeRoleWithWebIdentity" ||
+					r.FormValue("WebIdentityToken") != "workload.jwt" ||
+					r.FormValue("RoleArn") != "arn:aws:iam::123456789012:role/fixture" ||
+					r.Header.Get("Authorization") != "" {
+					t.Error("unexpected web identity request")
+				}
+				if rejected {
+					w.WriteHeader(http.StatusForbidden)
+					fmt.Fprint(w, `<ErrorResponse><Error><Code>InvalidIdentityToken</Code><Message>workload.jwt</Message></Error></ErrorResponse>`)
+					return
+				}
+				fmt.Fprint(w, strings.ReplaceAll(credentialXML("TEMPKEY", time.Now().Add(time.Hour)), "AssumeRole", "AssumeRoleWithWebIdentity"))
+			}))
+			defer server.Close()
+			cfg := fixtureConfig(server.URL)
+			cfg.ExternalID = ""
+			source, err := NewWebIdentity(cfg, func(context.Context) (string, error) { return "workload.jwt", nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rejected {
+				_, err = source.Retrieve(t.Context())
+				if err == nil || !strings.Contains(err.Error(), "InvalidIdentityToken") || strings.Contains(err.Error(), "workload.jwt") {
+					t.Fatalf("unexpected web identity rejection: %v", err)
+				}
+			} else {
+				for range 2 {
+					keys, err := source.Retrieve(t.Context())
+					if err != nil || keys.AccessKeyID != "TEMPKEY" || keys.SessionToken != "TOKEN" {
+						t.Fatalf("failed to retrieve temporary AWS credentials: %v", err)
+					}
+				}
+			}
+			if calls.Load() != 1 {
+				t.Errorf("STS requests = %d, want 1", calls.Load())
+			}
+		})
+	}
+}

@@ -1,4 +1,4 @@
-"""Run the SDK authorization-code check against an isolated Keycloak container."""
+"""Run SDK OAuth and workload federation checks against isolated Keycloak."""
 
 from http.client import HTTPException
 import json
@@ -41,8 +41,14 @@ class KeycloakOAuthLibrary:
         raise AssertionError("Keycloak realm did not become ready\n" + logs.stdout + logs.stderr)
 
     def check_sdk_authorization_code_and_refresh(self):
+        self._check("^TestKeycloakOAuthSession$")
+
+    def check_workload_federation(self):
+        self._check("^TestKeycloakWorkloadFederation$")
+
+    def _check(self, test_pattern):
         result = subprocess.run([
-            "go", "test", "./pkg/omnisdk", "-run", "^TestKeycloakOAuthSession$", "-count=1",
+            "go", "test", "./pkg/omnisdk", "-run", test_pattern, "-count=1",
         ], cwd=self.root, env={**os.environ, "OMNI_TEST_KEYCLOAK_ISSUER": self.issuer},
             capture_output=True, text=True, timeout=120)
         if result.returncode:

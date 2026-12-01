@@ -80,7 +80,8 @@ import (
 // with the standard environment, while a consumer (e.g. stackql) can inject secrets per-request by
 // setting the inline values. The parenthesised names are the canonical defaults.
 type Auth struct {
-	AssumeRole *AWSAssumeRole `json:"assume_role,omitempty"`
+	Federation *FederationConfig `json:"federation,omitempty"`
+	AssumeRole *AWSAssumeRole    `json:"assume_role,omitempty"`
 	// OCI signing credentials.
 	TenancyOCID          string `json:"tenancy_ocid,omitempty"`
 	TenancyOCIDEnvVar    string `json:"tenancy_ocid_env_var,omitempty"`
@@ -1538,6 +1539,9 @@ func docOptions(args Args, sec aot.Security, oauth bool) ([]docx.Option, error) 
 	if args.Endpoint != "" {
 		opts = append(opts, docx.WithBaseURL(args.Endpoint))
 	}
+	if authOf(args).Federation != nil {
+		return opts, nil
+	}
 	// Only the credential the document declares is read: a Google document never runs an AWS
 	// credential_process, and an Azure one never parses a Google key. Without a known scheme — a bare
 	// document, whose scheme is not known until it compiles — each is offered where it resolves, and
@@ -1639,13 +1643,23 @@ func providerOptions(args Args, p aot.Provider) ([]docx.Option, error) {
 	sec := p.Security()
 	cfg := effectiveAuth(args, p)
 	var opts []docx.Option
-	m, err := requestAuth(p, sec, cfg)
-	if err != nil {
-		return nil, err
+	var m auth.Method
+	if authOf(args).Federation != nil {
+		option, err := federationOption(args, sec.Scheme())
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, option)
+	} else {
+		var err error
+		m, err = requestAuth(p, sec, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	// An explicit request credential replaces token acquisition. Do not probe a
 	// service principal or launch the Azure CLI before applying that override.
-	oauth := m != nil && m.RequestTransform() != nil
+	oauth := authOf(args).Federation != nil || (m != nil && m.RequestTransform() != nil)
 	if sec.Scheme() == aot.SchemeOAuthClientCredentials && cfg.TokenURL != "" && !oauth {
 		var variables map[string]aot.ServerVariableSpec
 		if authOf(args).TokenURL == "" {
