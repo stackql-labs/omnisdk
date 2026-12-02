@@ -74,7 +74,7 @@ func TestIdentityCenterPollingAndRefresh(t *testing.T) {
 	defer server.Close()
 	profile := AWSSSOProfile{Session: "corp", Region: "us-east-1", StartURL: "https://example.test/start", Account: "123456789012", Role: "Operator"}
 	endpoints := AWSSSOEndpoints{OIDC: server.URL, Portal: server.URL}
-	login, prompt, err := BeginAWSDeviceLogin(ctx, profile, endpoints)
+	login, prompt, err := BeginAWSDeviceLogin(ctx, profile, endpoints, "")
 	if err != nil || prompt.UserCode != "TEST" {
 		t.Fatalf("device prompt: %+v, %v", prompt, err)
 	}

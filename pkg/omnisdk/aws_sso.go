@@ -2,11 +2,14 @@ package omnisdk
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"os"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/auth"
 	"github.com/stackql-labs/omnisdk/internal/system_g/exchange/sdk"
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 )
 
 // AWSIdentityCenter configures optional endpoint overrides for the selected AWS profile.
@@ -57,7 +60,7 @@ func (a Auth) BeginAWSDeviceLogin(ctx context.Context) (*AWSDeviceLogin, DeviceP
 	if err != nil {
 		return nil, DevicePrompt{}, err
 	}
-	pending, prompt, err := auth.BeginAWSDeviceLogin(ctx, *p, a.ssoEndpoints())
+	pending, prompt, err := auth.BeginAWSDeviceLogin(ctx, *p, a.ssoEndpoints(), a.AWSSSOCacheDir)
 	if err != nil {
 		return nil, DevicePrompt{}, err
 	}
@@ -71,13 +74,34 @@ func (a Auth) ssoEndpoints() auth.AWSSSOEndpoints {
 	return auth.AWSSSOEndpoints{OIDC: a.AWSIdentityCenter.OIDCEndpoint, Portal: a.AWSIdentityCenter.PortalEndpoint}
 }
 
-func (a Auth) ssoCredentials(profile auth.AWSSSOProfile) (sdk.Credentials, error) {
-	if a.AWSSSOSession == nil || a.AWSSSOSession.session == nil {
+// RevokeAWSSSO removes the saved login for the selected Identity Center session.
+func (a Auth) RevokeAWSSSO(ctx context.Context) error {
+	p, err := auth.AWSLoginProfile(ctx, orStr(a.Profile, os.Getenv("AWS_PROFILE")))
+	if err != nil {
+		return err
+	}
+	return auth.RevokeCachedAWSSSO(ctx, *p, a.ssoEndpoints(), a.AWSSSOCacheDir)
+}
+
+func (a Auth) ssoCredentials(profile auth.AWSSSOProfile, args Args) (sdk.Credentials, error) {
+	if a.AWSSSOSession != nil && a.AWSSSOSession.session != nil {
+		source, err := a.AWSSSOSession.session.Source(profile, a.ssoEndpoints())
+		if err == nil || a.AWSSSOCacheDir == "" || !errors.Is(err, ErrAWSSignInRequired) {
+			return sdk.Credentials{Source: source}, err
+		}
+	}
+	if a.AWSSSOCacheDir == "" {
 		return sdk.Credentials{}, ErrAWSSignInRequired
 	}
-	source, err := a.AWSSSOSession.session.Source(profile, a.ssoEndpoints())
-	if err != nil {
-		return sdk.Credentials{}, err
+	endpoints := a.ssoEndpoints()
+	create := func() (facade.AWSCredentialSource, error) {
+		return auth.CachedAWSSSOSource(profile, endpoints, a.AWSSSOCacheDir)
 	}
-	return sdk.Credentials{Source: source}, nil
+	if args.awsRoleSources == nil {
+		source, err := create()
+		return sdk.Credentials{Source: source}, err
+	}
+	raw, _ := json.Marshal([]any{profile, endpoints, a.AWSSSOCacheDir})
+	source, err := args.awsRoleSources.Source("aws-sso/"+args.awsCredentialScope, sha256.Sum256(raw), create)
+	return sdk.Credentials{Source: source}, err
 }

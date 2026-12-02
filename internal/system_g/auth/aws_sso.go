@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -78,6 +79,7 @@ type ssoDevice struct {
 }
 
 type AWSSSOSession struct {
+	cache        *ssoCache
 	profile      AWSSSOProfile
 	endpoints    AWSSSOEndpoints
 	now          func() time.Time
@@ -96,7 +98,7 @@ type AWSDeviceLogin struct {
 	wait      func(context.Context, time.Duration) error
 }
 
-func BeginAWSDeviceLogin(ctx context.Context, profile AWSSSOProfile, endpoints AWSSSOEndpoints) (*AWSDeviceLogin, AWSDevicePrompt, error) {
+func BeginAWSDeviceLogin(ctx context.Context, profile AWSSSOProfile, endpoints AWSSSOEndpoints, cacheDir string) (*AWSDeviceLogin, AWSDevicePrompt, error) {
 	if err := profile.validate(); err != nil {
 		return nil, AWSDevicePrompt{}, err
 	}
@@ -104,10 +106,7 @@ func BeginAWSDeviceLogin(ctx context.Context, profile AWSSSOProfile, endpoints A
 	if err != nil {
 		return nil, AWSDevicePrompt{}, err
 	}
-	s := &AWSSSOSession{
-		profile: profile, endpoints: resolved, now: time.Now,
-		lock: make(chan struct{}, 1), roles: make(map[[2]string]facade.AWSCredentials),
-	}
+	s := newSSOSession(profile, resolved, cacheDir)
 	if err := s.post(ctx, "/client/register", map[string]any{
 		"clientName": "omnisdk", "clientType": "public", "scopes": profile.scopes(),
 		"grantTypes": []string{deviceGrant, "refresh_token"},
@@ -163,6 +162,13 @@ func (l *AWSDeviceLogin) Complete(ctx context.Context) (*AWSSSOSession, error) {
 		cancel()
 		switch err {
 		case nil:
+			if s.cache != nil {
+				if err := s.cache.locked(ctx, true, func(root *os.Root) error {
+					return s.cache.write(root, s.cacheRecord())
+				}); err != nil {
+					return nil, err
+				}
+			}
 			return s, nil
 		case ssoPending:
 		case ssoSlowDown:
@@ -241,25 +247,20 @@ func (r ssoRoleSource) Retrieve(ctx context.Context) (facade.AWSCredentials, err
 	if err := ctx.Err(); err != nil {
 		return facade.AWSCredentials{}, err
 	}
+	key := [2]string{r.account, r.role}
+	if s.cache != nil {
+		if err := s.loadCachedToken(ctx, key); err != nil {
+			return facade.AWSCredentials{}, err
+		}
+	}
 	if s.token.AccessToken == "" {
 		return facade.AWSCredentials{}, ErrAWSSignInRequired
 	}
-	key := [2]string{r.account, r.role}
 	if c := s.roles[key]; s.now().Add(time.Minute).Before(c.Expiration) {
 		return c, nil
 	}
 	if !s.now().Before(s.tokenExpiry) {
-		if s.token.RefreshToken == "" || !s.registrationValid() {
-			return facade.AWSCredentials{}, ErrAWSSignInRequired
-		}
-		if err := s.exchange(ctx, "refresh_token", "refreshToken", s.token.RefreshToken); err != nil {
-			if ctx.Err() != nil {
-				return facade.AWSCredentials{}, ctx.Err()
-			}
-			if err == ssoInvalidGrant || err == ssoDenied || err == ssoExpired || err == ssoInvalidClient {
-				s.token = ssoToken{}
-				return facade.AWSCredentials{}, ErrAWSSignInRequired
-			}
+		if err := s.refreshToken(ctx); err != nil {
 			return facade.AWSCredentials{}, err
 		}
 	}
@@ -289,6 +290,18 @@ func (r ssoRoleSource) Retrieve(ctx context.Context) (facade.AWSCredentials, err
 	}
 	s.roles[key] = c
 	return c, nil
+}
+
+func (s *AWSSSOSession) refreshToken(ctx context.Context) error {
+	if s.token.RefreshToken == "" || !s.registrationValid() {
+		return ErrAWSSignInRequired
+	}
+	err := s.exchange(ctx, "refresh_token", "refreshToken", s.token.RefreshToken)
+	if err == ssoInvalidGrant || err == ssoDenied || err == ssoExpired || err == ssoInvalidClient {
+		s.token = ssoToken{}
+		return ErrAWSSignInRequired
+	}
+	return err
 }
 
 func (s *AWSSSOSession) Close() {

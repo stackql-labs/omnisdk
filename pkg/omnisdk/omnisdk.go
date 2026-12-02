@@ -104,6 +104,7 @@ type Auth struct {
 	AzureDeviceCode   *AzureDeviceCode   `json:"azure_device_code,omitempty" yaml:"azure_device_code,omitempty"`
 	AWSIdentityCenter *AWSIdentityCenter `json:"aws_identity_center,omitempty" yaml:"aws_identity_center,omitempty"`
 	AWSSSOSession     *AWSSSOSession     `json:"-" yaml:"-"`
+	AWSSSOCacheDir    string             `json:"-" yaml:"-"`
 
 	// AWS SigV4 (aws.*).
 	AccessKeyID           string `json:"access_key_id,omitempty"`
@@ -1911,7 +1912,7 @@ func awsCreds(args Args) (sdk.Credentials, error) {
 	a := authOf(args)
 	k, profile, perr := auth.ResolveAWSProfile(context.Background(), orStr(a.Profile, os.Getenv("AWS_PROFILE")))
 	if profile != nil {
-		return a.ssoCredentials(*profile)
+		return a.ssoCredentials(*profile, args)
 	}
 	if perr != nil {
 		return sdk.Credentials{}, fmt.Errorf("%w; nor a shared-config profile: %w", err, perr)

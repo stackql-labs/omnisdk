@@ -151,7 +151,9 @@ local issuer. Cloud exchanges are mocked.
 
 Pass the settings through StackQL's existing provider auth map. Use
 `AUTH LOGIN <provider> INTERACTIVE` and run subsequent queries in the same
-StackQL session. `AUTH REVOKE <provider>` discards the local login session.
+StackQL session. AWS also reuses its saved login across StackQL processes with the
+same app root and Identity Center configuration. `AUTH REVOKE <provider>` discards
+the local login session and removes the saved AWS login.
 
 | Provider | Auth settings | Sign-in |
 | --- | --- | --- |
@@ -181,7 +183,9 @@ In StackQL, `SET "$.auth.aws.aws_profile" = 'another-profile'` can select a
 different account and role from the same Identity Center login. Profiles
 that reference a different SSO session require a new sign-in. AWS role credentials are
 cached per login session, account, and role and renewed at request dispatch.
-An expired Identity Center access token is refreshed when a new role
+StackQL stores the client registration and Identity Center token in
+`<approot>/aws-sso/`. On Unix, the directory is private and token files use mode
+`0600`. Role credentials stay in memory. An expired Identity Center access token is refreshed when a new role
 exchange needs it. Endpoint overrides for local tests go in
 `aws_identity_center.oidc_endpoint` and `aws_identity_center.portal_endpoint`.
 
@@ -197,5 +201,7 @@ before queries and supply a bearer credential to registry-backed operations.
 
 SDK hosts can call `Auth.BeginAWSDeviceLogin(ctx)` or
 `Auth.BeginAzureDeviceLogin(ctx)`, display the returned prompt, and call
-`Complete(ctx)`. Pass the AWS session back in `Auth.AWSSSOSession`. For Azure
+`Complete(ctx)`. Pass the AWS session back in `Auth.AWSSSOSession`. Hosts can set
+`Auth.AWSSSOCacheDir` to enable persistence in a private directory under an existing
+application root. Call `Auth.RevokeAWSSSO(ctx)` to remove the saved login. For Azure
 and Google, call `OAuthSession.Auth(ctx)` to obtain the query credential.
