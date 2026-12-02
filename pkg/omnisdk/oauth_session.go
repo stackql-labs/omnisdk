@@ -6,11 +6,15 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
 	"github.com/stackql-labs/omnisdk/internal/system_g/secret"
 	"golang.org/x/oauth2"
 )
@@ -30,10 +34,11 @@ type OAuthLoginConfig struct {
 
 // OAuthLogin is a single pending browser authorization.
 type OAuthLogin struct {
-	mu       sync.Mutex
-	config   oauth2.Config
-	state    string
-	verifier string
+	mu              sync.Mutex
+	config          oauth2.Config
+	state           string
+	verifier        string
+	useNativeClient bool
 }
 
 // BeginOAuthLogin starts a host login using the original configuration.
@@ -53,34 +58,25 @@ func BeginOAuthLogin(cfg OAuthLoginConfig) (*OAuthLogin, string, error) {
 // BeginOAuthLogin returns a pending login and the URL the host should open.
 func (a Auth) BeginOAuthLogin() (*OAuthLogin, string, error) {
 	cfg := a.internal()
-	resolveURL := func(label, inline, env string) (string, error) {
-		raw, err := secret.Require(label, secret.Literal(inline), secret.Env(env)).Resolve()
-		if err != nil {
-			return "", err
+	google := strings.EqualFold(a.Type, "google_sso")
+	if google {
+		if cfg.AuthorizationURL == "" && cfg.AuthorizationURLEnvVar == "" {
+			cfg.AuthorizationURL = "https://accounts.google.com/o/oauth2/v2/auth"
 		}
-		expanded, err := expandEnv(raw)
-		if err != nil {
-			return "", err
+		if cfg.TokenURL == "" && cfg.TokenURLEnvVar == "" {
+			cfg.TokenURL = "https://oauth2.googleapis.com/token"
 		}
-		parsed, err := url.Parse(expanded)
-		if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
-			return "", errors.New("omnisdk: invalid OAuth " + label)
-		}
-		ip := net.ParseIP(parsed.Hostname())
-		if parsed.Scheme != "https" && !(parsed.Scheme == "http" && (parsed.Hostname() == "localhost" || ip.IsLoopback())) {
-			return "", errors.New("omnisdk: OAuth " + label + " requires HTTPS or loopback HTTP")
-		}
-		return expanded, nil
 	}
-	authURL, err := resolveURL("authorization URL", cfg.AuthorizationURL, cfg.AuthorizationURLEnvVar)
+
+	authURL, err := resolveOAuthURL("authorization URL", cfg.AuthorizationURL, cfg.AuthorizationURLEnvVar)
 	if err != nil {
 		return nil, "", err
 	}
-	tokenURL, err := resolveURL("token URL", cfg.TokenURL, cfg.TokenURLEnvVar)
+	tokenURL, err := resolveOAuthURL("token URL", cfg.TokenURL, cfg.TokenURLEnvVar)
 	if err != nil {
 		return nil, "", err
 	}
-	redirectURI, err := resolveURL("redirect URI", cfg.RedirectURI, cfg.RedirectURIEnvVar)
+	redirectURI, err := resolveOAuthURL("redirect URI", cfg.RedirectURI, cfg.RedirectURIEnvVar)
 	if err != nil {
 		return nil, "", err
 	}
@@ -96,26 +92,30 @@ func (a Auth) BeginOAuthLogin() (*OAuthLogin, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	scopes := slices.Clone(cfg.Scopes)
-	if len(scopes) == 0 {
-		scopes = strings.Fields(secret.Optional(secret.Env(cfg.ScopesEnvVar)))
+	scopes, err := a.loginScopes()
+	if err != nil {
+		return nil, "", err
 	}
-	for i, scope := range scopes {
-		scopes[i], err = expandEnvReferences(scope)
-		if err != nil {
-			return nil, "", err
-		}
+	if google && len(scopes) == 0 {
+		scopes = []string{"https://www.googleapis.com/auth/cloud-platform"}
 	}
+
 	login := &OAuthLogin{
 		config: oauth2.Config{
 			ClientID: clientID, ClientSecret: clientSecret,
 			Endpoint:    oauth2.Endpoint{AuthURL: authURL, TokenURL: tokenURL},
 			RedirectURL: redirectURI, Scopes: scopes,
 		},
-		state:    rand.Text(),
-		verifier: oauth2.GenerateVerifier(),
+		state:           rand.Text(),
+		verifier:        oauth2.GenerateVerifier(),
+		useNativeClient: google,
 	}
-	return login, login.config.AuthCodeURL(login.state, oauth2.S256ChallengeOption(login.verifier)), nil
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(login.verifier)}
+	if google {
+		login.config.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+		options = append(options, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+	}
+	return login, login.config.AuthCodeURL(login.state, options...), nil
 }
 
 // Complete consumes the code and state from the host's registered callback.
@@ -131,18 +131,22 @@ func (l *OAuthLogin) Complete(ctx context.Context, callback url.Values) (*OAuthS
 	if callback.Has("error") || len(callback["code"]) != 1 || callback.Get("code") == "" {
 		return nil, errors.New("omnisdk: OAuth authorization did not return a code")
 	}
+	if l.useNativeClient {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, nativeOAuthHTTPClient(ctx))
+	}
 	token, err := l.config.Exchange(ctx, callback.Get("code"), oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, oauthSessionError(ctx, "omnisdk: OAuth code exchange failed")
 	}
-	return &OAuthSession{config: l.config, token: token}, nil
+	return &OAuthSession{config: l.config, token: token, useNativeClient: l.useNativeClient}, nil
 }
 
 // OAuthSession holds OAuth tokens in memory for one host session.
 type OAuthSession struct {
-	mu     sync.Mutex
-	config oauth2.Config
-	token  *oauth2.Token
+	mu              sync.Mutex
+	config          oauth2.Config
+	token           *oauth2.Token
+	useNativeClient bool
 }
 
 // Auth returns bearer credentials for an Omni operation, refreshing as needed.
@@ -152,9 +156,12 @@ func (s *OAuthSession) Auth(ctx context.Context) (Auth, error) {
 	if s.token == nil {
 		return Auth{}, errors.New("omnisdk: OAuth session is closed")
 	}
+	if s.useNativeClient {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, nativeOAuthHTTPClient(ctx))
+	}
 	token, err := s.config.TokenSource(ctx, s.token).Token()
 	if err != nil {
-		return Auth{}, oauthSessionError(ctx, "omnisdk: OAuth token refresh failed")
+		return Auth{}, oauthSessionError(ctx, "omnisdk: OAuth token refresh failed; run AUTH again")
 	}
 	s.token = token
 	return Auth{Type: "bearer", Credentials: token.AccessToken}, nil
@@ -174,4 +181,67 @@ func oauthSessionError(ctx context.Context, message string) error {
 	}
 	// Provider error bodies can contain credentials.
 	return errors.New(message)
+}
+
+func resolveOAuthURL(label, inline, env string) (string, error) {
+	raw, err := secret.Require(label, secret.Literal(inline), secret.Env(env)).Resolve()
+	if err != nil {
+		return "", err
+	}
+	expanded, err := expandEnv(raw)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(expanded)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return "", errors.New("omnisdk: invalid OAuth " + label)
+	}
+	ip := net.ParseIP(parsed.Hostname())
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && (parsed.Hostname() == "localhost" || ip.IsLoopback())) {
+		return "", errors.New("omnisdk: OAuth " + label + " requires HTTPS or loopback HTTP")
+	}
+	return expanded, nil
+}
+
+func (a Auth) loginScopes() ([]string, error) {
+	var err error
+	scopes := slices.Clone(a.Scopes)
+	if len(scopes) == 0 {
+		scopes = strings.Fields(secret.Optional(secret.Env(a.ScopesEnvVar)))
+	}
+	for i, scope := range scopes {
+		scopes[i], err = expandEnvReferences(scope)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return scopes, nil
+}
+
+// nativeOAuthHTTPClient applies the host transport and blocks credential-bearing redirects.
+func nativeOAuthHTTPClient(ctx context.Context) *http.Client {
+	fallback, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if fallback == nil {
+		fallback = http.DefaultClient
+	}
+	client := *httpx.ClientFrom(ctx, fallback)
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client.Transport = oauthLoginTransport{transport}
+	if client.Timeout == 0 {
+		client.Timeout = 30 * time.Second
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
+type oauthLoginTransport struct{ base http.RoundTripper }
+
+func (t oauthLoginTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if err := facade.CheckTransport(request.Context(), "transport/http/"+request.URL.Host, request.Method); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(request)
 }

@@ -6,7 +6,12 @@ import "net/url"
 // execution uses Auth; hosts translate this input without carrying database
 // configuration into the SDK.
 type AuthConfig struct {
-	Federation *FederationConfig `json:"federation,omitempty" yaml:"federation,omitempty"`
+	AzureDeviceCode   *AzureDeviceCode   `json:"azure_device_code,omitempty" yaml:"azure_device_code,omitempty"`
+	AzureTenant       string             `json:"tenant,omitempty" yaml:"tenant,omitempty"`
+	AzureTenantEnvVar string             `json:"tenant_env_var,omitempty" yaml:"tenant_env_var,omitempty"`
+	AWSIdentityCenter *AWSIdentityCenter `json:"aws_identity_center,omitempty" yaml:"aws_identity_center,omitempty"`
+	AWSProfile        string             `json:"aws_profile,omitempty" yaml:"aws_profile,omitempty"`
+	Federation        *FederationConfig  `json:"federation,omitempty" yaml:"federation,omitempty"`
 
 	Scopes                  []string   `json:"scopes,omitempty" yaml:"scopes,omitempty"`
 	Type                    string     `json:"type" yaml:"type"`

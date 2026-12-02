@@ -101,6 +101,10 @@ type Auth struct {
 	// whose method is implied by the resource.
 	Type string `json:"type,omitempty"`
 
+	AzureDeviceCode   *AzureDeviceCode   `json:"azure_device_code,omitempty" yaml:"azure_device_code,omitempty"`
+	AWSIdentityCenter *AWSIdentityCenter `json:"aws_identity_center,omitempty" yaml:"aws_identity_center,omitempty"`
+	AWSSSOSession     *AWSSSOSession     `json:"-" yaml:"-"`
+
 	// AWS SigV4 (aws.*).
 	AccessKeyID           string `json:"access_key_id,omitempty"`
 	SecretAccessKey       string `json:"secret_access_key,omitempty"`
@@ -1566,12 +1570,14 @@ func docOptions(args Args, sec aot.Security, oauth bool) ([]docx.Option, error) 
 	}
 	switch sec.Scheme() {
 	case aot.SchemeAWSSigV4:
-		// Unusable keys are reported where the request is signed, which names the provider.
-		if creds, err := awsCreds(args); err == nil {
-			opts = append(opts, docx.WithAWSCredentials(creds))
-		} else if awsRoleConfigured(args) {
+		if oauth {
+			break
+		}
+		creds, err := awsCreds(args)
+		if err != nil {
 			return nil, err
 		}
+		opts = append(opts, docx.WithAWSCredentials(creds))
 	case aot.SchemeOAuthClientCredentials:
 		if oauth {
 			break // the token exchange the document names carries its own client credentials
@@ -1589,6 +1595,9 @@ func docOptions(args Args, sec aot.Security, oauth bool) ([]docx.Option, error) 
 		}
 		opts = append(opts, docx.WithRequestTransform(auth.BearerMethod(tok).RequestTransform()))
 	case aot.SchemeServiceAccount:
+		if oauth {
+			break
+		}
 		opt, err := googleOption(args)
 		if err != nil {
 			// The document says this call is authenticated with a service account, so a credential
@@ -1899,7 +1908,11 @@ func awsCreds(args Args) (sdk.Credentials, error) {
 	if err == nil {
 		return creds, nil
 	}
-	k, perr := auth.AWSProfile(orStr(authOf(args).Profile, os.Getenv("AWS_PROFILE")))
+	a := authOf(args)
+	k, profile, perr := auth.ResolveAWSProfile(context.Background(), orStr(a.Profile, os.Getenv("AWS_PROFILE")))
+	if profile != nil {
+		return a.ssoCredentials(*profile)
+	}
 	if perr != nil {
 		return sdk.Credentials{}, fmt.Errorf("%w; nor a shared-config profile: %w", err, perr)
 	}

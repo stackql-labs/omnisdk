@@ -146,3 +146,56 @@ the issuer and the intended workload claims.
 
 The Keycloak Robot suite signs in a user and tests a separate workload client against a real
 local issuer. Cloud exchanges are mocked.
+
+## Interactive cloud sign-in
+
+Pass the settings through StackQL's existing provider auth map. Use
+`AUTH LOGIN <provider> INTERACTIVE` and run subsequent queries in the same
+StackQL session. `AUTH REVOKE <provider>` discards the local login session.
+
+| Provider | Auth settings | Sign-in |
+| --- | --- | --- |
+| AWS | `type: aws_identity_center` and optional `aws_profile` | Open the displayed URL and enter the displayed code. |
+| Azure | `type: azure_device_code`, `client_id` or `client_id_env_var`, optional `tenant` and `scopes` | Use an Entra app registration with public client flows enabled. Open the displayed URL and enter the displayed code. |
+| Google | `type: google_sso`, `client_id` and `client_secret` or their existing environment selectors, optional `redirect_uri` and `scopes` | Use a Google Desktop OAuth client and open the displayed browser URL. StackQL handles the loopback callback. |
+
+For AWS, `aws_profile` defaults to `AWS_PROFILE`, then `default`. In Omni's
+`Auth` DTO the field is `Profile`. The selected profile in `AWS_CONFIG_FILE`
+(default `~/.aws/config`) supplies the account, role, and session name. The
+session section supplies the Identity Center region and start URL.
+
+```ini
+[profile engineering]
+sso_session = company
+sso_account_id = 123456789012
+sso_role_name = ReadOnly
+[sso-session company]
+sso_start_url = https://example.awsapps.com/start
+sso_region = us-east-1
+sso_registration_scopes = sso:account:access
+```
+
+The AWS service region remains a query input. Explicit and environment keys,
+shared static keys, and `credential_process` keep their existing precedence.
+In StackQL, `SET "$.auth.aws.aws_profile" = 'another-profile'` can select a
+different account and role from the same Identity Center login. Profiles
+that reference a different SSO session require a new sign-in. AWS role credentials are
+cached per login session, account, and role and renewed at request dispatch.
+An expired Identity Center access token is refreshed when a new role
+exchange needs it. Endpoint overrides for local tests go in
+`aws_identity_center.oidc_endpoint` and `aws_identity_center.portal_endpoint`.
+
+Azure defaults to the Azure Resource Manager scope with `offline_access`.
+Configure `scopes` for another Azure audience, such as Microsoft Graph. Entra
+issues each access token for a single resource. For a local test, set
+`azure_device_code.device_authorization_url` and `token_url`.
+
+Google defaults to the `cloud-platform` scope and requests offline access.
+Use narrower `scopes` for the APIs your query calls. For a local test, set
+`authorization_url` and `token_url`. Azure and Google sessions refresh
+before queries and supply a bearer credential to registry-backed operations.
+
+SDK hosts can call `Auth.BeginAWSDeviceLogin(ctx)` or
+`Auth.BeginAzureDeviceLogin(ctx)`, display the returned prompt, and call
+`Complete(ctx)`. Pass the AWS session back in `Auth.AWSSSOSession`. For Azure
+and Google, call `OAuthSession.Auth(ctx)` to obtain the query credential.

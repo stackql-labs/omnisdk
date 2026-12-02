@@ -32,7 +32,7 @@ func (c *credential) Check() error {
 	case "service_account":
 		_, err := gcpCreds(c.args())
 		return err
-	case "aws_signing_v4", "aws_assume_role":
+	case "aws_signing_v4", "aws_assume_role", "aws_identity_center":
 		_, err := awsCreds(c.args())
 		return err
 	default:

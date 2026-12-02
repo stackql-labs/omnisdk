@@ -30,15 +30,36 @@ func AWSProfile(profile string) (AWSKeys, error) {
 
 // AWSProfileContext preserves cancellation for credential_process sources.
 func AWSProfileContext(ctx context.Context, profile string) (AWSKeys, error) {
+	keys, sso, err := ResolveAWSProfile(ctx, profile)
+	if sso != nil {
+		return AWSKeys{}, ErrAWSSignInRequired
+	}
+	return keys, err
+}
+
+// ResolveAWSProfile returns either conventional keys or the selected Identity Center profile.
+func ResolveAWSProfile(ctx context.Context, profile string) (AWSKeys, *AWSSSOProfile, error) {
+	return resolveAWSProfile(ctx, profile, false)
+}
+
+// AWSLoginProfile reads the selected profile without executing any credential process.
+func AWSLoginProfile(ctx context.Context, profile string) (*AWSSSOProfile, error) {
+	_, sso, err := resolveAWSProfile(ctx, profile, true)
+	return sso, err
+}
+
+func resolveAWSProfile(ctx context.Context, profile string, login bool) (AWSKeys, *AWSSSOProfile, error) {
 	if profile == "" {
 		profile = "default"
 	}
 	home, _ := os.UserHomeDir()
 	credFile := orEnv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(home, ".aws", "credentials"))
 	cfgFile := orEnv("AWS_CONFIG_FILE", filepath.Join(home, ".aws", "config"))
-	if sec, err := iniSection(credFile, profile); err == nil {
-		if k, ok := staticKeys(sec); ok {
-			return k, nil
+	if !login {
+		if sec, err := iniSection(credFile, profile); err == nil {
+			if k, ok := staticKeys(sec); ok {
+				return k, nil, nil
+			}
 		}
 	}
 	name := "profile " + profile
@@ -47,15 +68,39 @@ func AWSProfileContext(ctx context.Context, profile string) (AWSKeys, error) {
 	}
 	sec, err := iniSection(cfgFile, name)
 	if err != nil {
-		return AWSKeys{}, fmt.Errorf("auth: AWS profile %q: %w", profile, err)
+		return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q: %w", profile, err)
 	}
-	if k, ok := staticKeys(sec); ok {
-		return k, nil
+	if k, ok := staticKeys(sec); !login && ok {
+		return k, nil, nil
 	}
-	if proc := sec["credential_process"]; proc != "" {
-		return credentialProcessContext(ctx, proc)
+	if proc := sec["credential_process"]; !login && proc != "" {
+		keys, err := credentialProcessContext(ctx, proc)
+		return keys, nil, err
 	}
-	return AWSKeys{}, fmt.Errorf("auth: AWS profile %q has no keys or credential_process (SSO and role chaining are not read)", profile)
+	if session := sec["sso_session"]; session != "" {
+		settings, err := iniSection(cfgFile, "sso-session "+session)
+		if err != nil {
+			return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q: %w", profile, err)
+		}
+		sso := &AWSSSOProfile{
+			Session: session, Region: settings["sso_region"], StartURL: settings["sso_start_url"],
+			Account: sec["sso_account_id"], Role: sec["sso_role_name"],
+			Scopes: strings.FieldsFunc(settings["sso_registration_scopes"], func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }),
+		}
+		if err := sso.validate(); err != nil {
+			return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q: %w", profile, err)
+		}
+		return AWSKeys{}, sso, nil
+	}
+	for _, field := range []string{"sso_start_url", "sso_region", "sso_account_id", "sso_role_name"} {
+		if _, ok := sec[field]; ok {
+			return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q uses legacy inline SSO; configure sso_session and a matching [sso-session ...] section", profile)
+		}
+	}
+	if login {
+		return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q requires sso_session for Identity Center login", profile)
+	}
+	return AWSKeys{}, nil, fmt.Errorf("auth: AWS profile %q has no keys or credential_process", profile)
 }
 
 func staticKeys(sec map[string]string) (AWSKeys, bool) {
@@ -104,6 +149,9 @@ func iniSection(path, section string) (map[string]string, error) {
 				out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 			}
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no section [%s] in %s", section, path)
