@@ -21,6 +21,7 @@ type ChangeSet struct {
 	Desired json.RawMessage  `json:"desired"`
 	Changes []ResourceChange `json:"changes"`
 	Scope   string           `json:"scope"`
+	Prune   bool             `json:"prune,omitempty"`
 }
 
 // ChangeSetTarget identifies the registry and ledger used to make a preview.
@@ -51,7 +52,7 @@ func Preview(ctx context.Context, registry string, desired Statement, wal WALCon
 		return ChangeSet{}, err
 	}
 	p := prepared.(*desiredPlan)
-	ctx, err = authorizeExecution(ctx, args, facade.Permission{Resource: "collection/" + p.name, Action: "converge"})
+	ctx, err = p.authorize(ctx)
 	if err != nil {
 		return ChangeSet{}, err
 	}
@@ -68,11 +69,15 @@ func Preview(ctx context.Context, registry string, desired Statement, wal WALCon
 		return ChangeSet{}, err
 	}
 	log := ledger.ReadOnlyFile(filepath.Join(p.state, "ledger"))
+	deletions, err := p.pruneChanges(ctx, log)
+	if err != nil {
+		return ChangeSet{}, err
+	}
 	changes, err := p.preview(ctx, log)
 	if err != nil {
 		return ChangeSet{}, err
 	}
-	return ChangeSet{Version: 1, Target: target, Desired: raw, Changes: changes, Scope: scope}, nil
+	return ChangeSet{Version: 1, Target: target, Desired: raw, Changes: append(changes, deletions...), Scope: scope, Prune: args.IACPrune}, nil
 }
 
 // ApplyChangeSet prepares an approved preview for execution. Open rechecks its
@@ -81,6 +86,10 @@ func ApplyChangeSet(registry string, changeSet ChangeSet, wal WALConfig, args Ar
 	if changeSet.Version != 1 {
 		return nil, fmt.Errorf("omnisdk: unsupported change set version %d", changeSet.Version)
 	}
+	if args.IACPrune && !changeSet.Prune {
+		return nil, errors.New("omnisdk: cannot enable prune on a change set that did not preview it")
+	}
+	args.IACPrune = changeSet.Prune
 	resources, err := ParseResources(changeSet.Desired)
 	if err != nil {
 		return nil, err
@@ -138,7 +147,11 @@ func (p *desiredPlan) previewScope() (string, error) {
 	if len(params) == 0 {
 		params = nil
 	}
-	return previewDigest([]any{resources, params, p.args.Endpoint, aliases, p.args.Principal, p.args.IACRollback})
+	scope := []any{resources, params, p.args.Endpoint, aliases, p.args.Principal, p.args.IACRollback}
+	if p.args.IACPrune {
+		scope = append(scope, true)
+	}
+	return previewDigest(scope)
 }
 
 func marshalDesiredResources(resources []ManagedResource) (json.RawMessage, error) {
@@ -371,11 +384,12 @@ func (o diffOperator) observe(ctx context.Context, row map[string]any) error {
 	return o.run.observeDiff(desiredDecision{key: o.node.key, action: action, identity: identity, digest: digest})
 }
 
-func (p *desiredPlan) verifyPreview(ctx context.Context, log facade.Ledger) error {
+func (p *desiredPlan) verifyPreview(ctx context.Context, log facade.Ledger, deletions []ResourceChange) error {
 	changes, err := p.preview(ctx, log)
 	if err != nil {
 		return err
 	}
+	changes = append(changes, deletions...)
 	if len(changes) != len(p.approved) {
 		return errors.New("omnisdk: IaC plan resource set changed")
 	}

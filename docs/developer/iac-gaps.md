@@ -27,6 +27,20 @@ one without is sent only the changed fields. Where no operation qualifies, the d
 - Removing a field through an operation without a body is refused: such an operation cannot express
   it.
 
+### Shrinking a collection
+
+Set `Args.IACPrune` on a complete, nonempty desired state to remove resources
+that the collection tracks but the desired state omits. Preview includes a
+`delete` change for each candidate. Applying that change set rechecks the
+deletion set and its ledger versions under a collection-wide lease. The
+run requires both converge and destroy permission.
+
+Omni converges the retained resources before removing the omitted resources
+through the existing destroy path. A failed convergence prevents deletion.
+If a delete fails, the report identifies outstanding resources and the ledger
+retains them for recovery or retry. Omission in an ordinary convergence leaves
+existing resources alone. To remove the whole collection, use `Destroy()`.
+
 ## 2. Destroy works from what the ledger records
 
 **Now.** `Destroy()` under `NewLedger` deletes every live key of the collection

@@ -116,6 +116,8 @@ func converge(registry, name, state, runID string, resources []ManagedResource, 
 		return nil, fmt.Errorf("omnisdk: collection name is required")
 	case state == "":
 		return nil, fmt.Errorf("omnisdk: state directory is required")
+	case len(resources) == 0 && args.IACPrune:
+		return nil, fmt.Errorf("omnisdk: pruning requires a nonempty desired state; use Destroy to remove the whole collection")
 	case len(resources) == 0:
 		return nil, fmt.Errorf("omnisdk: no resources to converge")
 	}
