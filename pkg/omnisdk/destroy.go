@@ -52,7 +52,10 @@ func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
 		return nil, err
 	}
 	defer h.release()
-	ctx = h.ctx
+	return p.destroyHeld(h.ctx, h)
+}
+
+func (p *destroyPlan) destroyHeld(ctx context.Context, h *held) (Rows, error) {
 	entries, err := h.log.List(ctx, p.name+"/")
 	if err != nil {
 		return nil, err
@@ -75,14 +78,6 @@ func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
 		return &sliceRows{rows: out, i: -1}, nil
 	}
 
-	// Recover only metadata; the ledger must still confirm identity and live state.
-	aboutOf := func(entry facade.LedgerEntry) ([]byte, error) {
-		var rec aboutRecord
-		if json.Unmarshal(entry.About(), &rec) == nil && rec.Address != "" {
-			return entry.About(), nil
-		}
-		return journal.RecoveryAbout(ctx, filepath.Join(p.state, "journal"), entry.Key())
-	}
 	selected := map[facade.LedgerKey]bool{}
 	for _, key := range p.keys {
 		if key == "" || strings.HasPrefix(key, ".") || strings.Contains(key, "..") {
@@ -98,7 +93,7 @@ func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
 			}
 			found[entry.Key()] = true
 			var rec aboutRecord
-			metadata, err := aboutOf(entry)
+			metadata, err := p.aboutOf(ctx, entry)
 			if err != nil {
 				return nil, err
 			}
@@ -138,7 +133,7 @@ func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
 			continue
 		}
 		var rec aboutRecord
-		metadata, err := aboutOf(e)
+		metadata, err := p.aboutOf(ctx, e)
 		if err != nil {
 			return nil, err
 		}
@@ -212,6 +207,15 @@ func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
 		out = append(out, Row{"key": string(k), "status": "outstanding", "reason": reason})
 	}
 	return &sliceRows{rows: out, i: -1}, nil
+}
+
+// aboutOf recovers addressing metadata without replacing ledger identity.
+func (p *destroyPlan) aboutOf(ctx context.Context, entry facade.LedgerEntry) ([]byte, error) {
+	var rec aboutRecord
+	if json.Unmarshal(entry.About(), &rec) == nil && rec.Address != "" {
+		return entry.About(), nil
+	}
+	return journal.RecoveryAbout(ctx, filepath.Join(p.state, "journal"), entry.Key())
 }
 
 // delete removes one object: its intent to go into the journal first, the call, then the key.

@@ -307,6 +307,9 @@ type HTTPReadErrorObserver interface {
 // Args are the inputs to run a resource: explicit scope Params, optional Auth (config-driven-auth
 // resources), an endpoint override, run Tuning, and an optional traffic log.
 type Args struct {
+	// IACPrune deletes ledger resources omitted from a complete desired state.
+	IACPrune bool `json:"iac_prune,omitempty"`
+
 	// IACRollback opts into automatic saga compensation after a failed managed
 	// IaC run. False preserves partial progress and durable recovery evidence.
 	// Passed per execution; never read from process environment or global state.

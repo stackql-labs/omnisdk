@@ -222,3 +222,46 @@ func TestFailedDesiredStatePreservesProgressByDefault(t *testing.T) {
 		t.Fatalf("unexpected undo calls: %s", got)
 	}
 }
+
+func TestPrunePreviewAndApply(t *testing.T) {
+	requireCorpus(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIATEST")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	store := &s3Store{}
+	server := store.serve(t)
+	defer server.Close()
+	args := omnisdk.Args{Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"}}
+	state := t.TempDir()
+	resources := s3Resources()
+	converge(t, corpus, state, "prune-setup", args, resources...)
+	store.c.took()
+
+	desired := omnisdk.DesiredState(resources[:1])
+	wal := omnisdk.NewLedger("demo", state, "prune-apply")
+	args.IACPrune = true
+	changeSet, err := omnisdk.Preview(t.Context(), corpus, desired, wal, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changeSet.Changes) != 2 || changeSet.Changes[1].Key != resources[1].Key() || changeSet.Changes[1].Action != "delete" {
+		t.Fatalf("unexpected prune changes: %+v", changeSet.Changes)
+	}
+	if got := store.c.took(); got != "" {
+		t.Fatalf("preview issued mutations: %q", got)
+	}
+	args.IACPrune = false // The approved change set requests pruning.
+	plan, err := omnisdk.ApplyChangeSet(corpus, changeSet, wal, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := drain(t, plan)
+	if got := store.c.took(); got != "delete tagging" {
+		t.Fatalf("apply calls = %q, want only deletion of the omitted tags", got)
+	}
+	if len(rows) != 2 || rows[1]["status"] != "destroyed" {
+		t.Fatalf("expected a retained bucket and destroyed tags, got %v", rows)
+	}
+	if _, err := plan.Open(t.Context()); err == nil {
+		t.Fatal("reapplying a prune preview after deletion should require a new preview")
+	}
+}

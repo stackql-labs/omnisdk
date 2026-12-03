@@ -276,19 +276,27 @@ func takesBody(cat aot.Catalog, addr, verb string) bool {
 
 func (p *desiredPlan) Open(ctx context.Context) (Rows, error) {
 	var accessErr error
-	ctx, accessErr = authorizeExecution(ctx, p.args, facade.Permission{Resource: "collection/" + p.name, Action: "converge"})
+	ctx, accessErr = p.authorize(ctx)
 	if accessErr != nil {
 		return nil, accessErr
 	}
 	recoveryCtx := ctx
-	h, err := hold(ctx, p.state, p.name, p.runID, desiredFootprint(p.name, p.resources))
+	footprint := desiredFootprint(p.name, p.resources)
+	if p.args.IACPrune {
+		footprint = lease.All()
+	}
+	h, err := hold(ctx, p.state, p.name, p.runID, footprint)
 	if err != nil {
 		return nil, err
 	}
 	defer h.release()
 	ctx = h.ctx
+	deletions, err := p.pruneChanges(ctx, h.log)
+	if err != nil {
+		return nil, err
+	}
 	if p.approved != nil {
-		if err := p.verifyPreview(ctx, h.log); err != nil {
+		if err := p.verifyPreview(ctx, h.log, deletions); err != nil {
 			return nil, err
 		}
 	}
@@ -331,7 +339,7 @@ func (p *desiredPlan) Open(ctx context.Context) (Rows, error) {
 		run.targets = p.targets
 		run.previewDependencies = make(map[string][]string, len(p.approved))
 		for key, change := range p.approved {
-			if change.Action != "unknown" {
+			if change.Action != "unknown" && change.Action != "delete" {
 				run.previewDependencies[key] = p.externalDependencies(change.DependsOn)
 			}
 		}
@@ -369,7 +377,11 @@ func (p *desiredPlan) Open(ctx context.Context) (Rows, error) {
 		for _, r := range p.resources {
 			all = append(all, key(r.Key()))
 		}
-		return reportRows(ctx, h.log, all, nil, "", nil), nil
+		report := reportRows(ctx, h.log, all, nil, "", nil)
+		if len(deletions) != 0 {
+			return p.applyPrune(ctx, h, deletions, report)
+		}
+		return report, nil
 	}
 	if !p.args.rollbackEnabled() {
 		return reportRows(ctx, h.log, landed, nil, failedKey(runErr, owners, p.name), runErr, "disabled"), nil
