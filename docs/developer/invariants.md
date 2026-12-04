@@ -81,7 +81,7 @@ so recovery must establish the effect's outcome before treating the mutation as 
 
 ## Confidentiality
 
-**11. `.claude/local/` is confidential.** Never commit it, publish it, or send its contents to any
+**11. `.agents/local/` is confidential.** Never commit it, publish it, or send its contents to any
 external service.
 
 ## Concurrency
