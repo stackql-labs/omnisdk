@@ -47,7 +47,7 @@ func run(args []string) error {
 	}
 	mainPlan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{
 		Address: "robot.cte", Columns: map[string]omnisdk.ColumnType{"id": {Type: "string"}},
-		AllowIndependentWork: mode == "overlap",
+		Materialize: mode == "strict",
 	}, func(rel omnisdk.Relation) (omnisdk.Plan, error) {
 		graph, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("cte", rel.Address(), nil)}, nil)
 		if err != nil {

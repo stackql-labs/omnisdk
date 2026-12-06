@@ -60,10 +60,10 @@ type aheadKey struct{}
 type ahead struct{ rows, pages int }
 
 // WithAhead carries a run's read-ahead onto ctx: rows for a stage of records, pages for a request's
-// responses. Zero is the default; negative is unbounded, which trades memory for never waiting on a
+// responses. Zero inherits the surrounding run's setting or the default; negative is unbounded, which trades memory for never waiting on a
 // slow reader.
 func WithAhead(ctx context.Context, rows, pages int) context.Context {
-	return context.WithValue(ctx, aheadKey{}, ahead{rows: resolveAhead(rows, DefaultRowsAhead), pages: resolveAhead(pages, DefaultPagesAhead)})
+	return context.WithValue(ctx, aheadKey{}, ahead{rows: resolveAhead(rows, RowsAhead(ctx)), pages: resolveAhead(pages, PagesAhead(ctx))})
 }
 
 func resolveAhead(n, def int) int {

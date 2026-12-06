@@ -498,7 +498,7 @@ type Tuning struct {
 	RequestTimeout time.Duration
 	// RowsAhead is how many rows each stage may produce before its reader takes them, and PagesAhead
 	// how many responses a request may fetch ahead. They bound memory by the reader's pace rather than
-	// the result's size. Zero is the default (1024 rows, 2 pages); negative is unbounded, which never
+	// the result's size. Zero inherits the run default (normally 1024 rows, 2 pages); negative is unbounded, which never
 	// waits on a slow reader and holds whatever it has not read.
 	RowsAhead  int
 	PagesAhead int

@@ -20,4 +20,8 @@ func TestWithAhead(t *testing.T) {
 			t.Errorf("WithAhead(%d) = %d/%d, want %d/%d", c.in, RowsAhead(ctx), PagesAhead(ctx), c.rows, c.pages)
 		}
 	}
+	ctx := WithAhead(WithAhead(bg, 3, -1), 0, 0)
+	if RowsAhead(ctx) != 3 || PagesAhead(ctx) != 0 {
+		t.Errorf("inherited read-ahead = %d/%d, want 3/0", RowsAhead(ctx), PagesAhead(ctx))
+	}
 }

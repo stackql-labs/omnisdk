@@ -26,4 +26,5 @@
       "borderRadius": "2px",
       // "isWholeLine": true
   },
+  "codeQL.githubDatabase.download": "never",
 }
