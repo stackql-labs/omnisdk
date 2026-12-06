@@ -1,9 +1,12 @@
 package omnisdk_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"reflect"
 	"runtime"
 	"runtime/metrics"
@@ -211,7 +214,40 @@ func TestRecursiveFailurePreventsMaterializedMainOpen(t *testing.T) {
 	}
 }
 
+const recursiveHeapIsolationEnv = "OMNISDK_TEST_RECURSIVE_HEAP_ISOLATED"
+
+// recursiveHeapIsolated reports whether the heap profile may run in this
+// process. The live heap metric is process-wide, so allocations and frees
+// by other tests in the same binary distort it. Outside an isolated
+// process this re-runs only the calling test in a fresh one and relays
+// its outcome.
+func recursiveHeapIsolated(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(recursiveHeapIsolationEnv) != "" {
+		return true
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe,
+		"-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1", "-test.timeout=10m")
+	cmd.Env = append(os.Environ(), recursiveHeapIsolationEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	t.Logf("isolated run:\n%s", out)
+	if err != nil {
+		t.Fatalf("isolated run failed: %v", err)
+	}
+	if !bytes.Contains(out, []byte("--- PASS: "+t.Name()+" ")) {
+		t.Fatal("isolated run did not execute the heap profile")
+	}
+	return false
+}
+
 func TestRecursiveQueryWorkingSetHeap(t *testing.T) {
+	if !recursiveHeapIsolated(t) {
+		return
+	}
 	const pages, pageRows, payloadBytes = 128, 8, 64 << 10
 	const pageBytes = pageRows * payloadBytes
 	page := func(number int) omnisdk.Plan {
