@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
+	"runtime/metrics"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +98,12 @@ func TestRecursiveParallelFrontierCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
+	for range 3 {
+		if !rows.Next() {
+			t.Fatalf("seed ended early: %v", rows.Err())
+		}
+	}
 	for range 2 {
 		select {
 		case <-started:
@@ -132,7 +140,7 @@ func TestRecursiveQueryMainEffectBarrier(t *testing.T) {
 			}
 			plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{
 				Address: "test.cte", Columns: map[string]omnisdk.ColumnType{"id": {Type: "string"}},
-				AllowIndependentWork: relaxed,
+				Materialize: !relaxed,
 			}, func(relation omnisdk.Relation) (omnisdk.Plan, error) {
 				return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
 					close(mainStarted)
@@ -167,7 +175,7 @@ func TestRecursiveQueryMainEffectBarrier(t *testing.T) {
 			} else {
 				select {
 				case <-mainStarted:
-					t.Fatal("main work crossed the default barrier")
+					t.Fatal("main work crossed the materialization barrier")
 				default:
 				}
 			}
@@ -179,7 +187,7 @@ func TestRecursiveQueryMainEffectBarrier(t *testing.T) {
 	}
 }
 
-func TestRecursiveFailurePreventsDefaultMainOpen(t *testing.T) {
+func TestRecursiveFailurePreventsMaterializedMainOpen(t *testing.T) {
 	failure := errors.New("recursive lookup failed")
 	source, err := omnisdk.NewRecursivePlan(recursiveValues("root"),
 		func(context.Context, []omnisdk.Row) (omnisdk.Plan, error) {
@@ -188,7 +196,7 @@ func TestRecursiveFailurePreventsDefaultMainOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{Address: "test.cte"},
+	plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{Address: "test.cte", Materialize: true},
 		func(omnisdk.Relation) (omnisdk.Plan, error) {
 			return recursiveTestPlan(func(context.Context) (omnisdk.Rows, error) {
 				t.Error("main opened after recursive failure")
@@ -200,5 +208,89 @@ func TestRecursiveFailurePreventsDefaultMainOpen(t *testing.T) {
 	}
 	if _, err := plan.Open(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("got %v, want %v", err, failure)
+	}
+}
+
+func TestRecursiveQueryWorkingSetHeap(t *testing.T) {
+	const pages, pageRows, payloadBytes = 128, 8, 64 << 10
+	const pageBytes = pageRows * payloadBytes
+	page := func(number int) omnisdk.Plan {
+		return recursiveTestPlan(func(context.Context) (omnisdk.Rows, error) {
+			rows := make([]omnisdk.Row, pageRows)
+			for i := range rows {
+				rows[i] = omnisdk.Row{"page": number, "payload": strings.Repeat(string(rune('a'+i)), payloadBytes)}
+			}
+			return &handleRows{rows: rows}, nil
+		})
+	}
+	heap := func() uint64 {
+		runtime.GC()
+		samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		metrics.Read(samples)
+		return samples[0].Value.Uint64()
+	}
+	for _, materialize := range []bool{false, true} {
+		t.Run(fmt.Sprintf("materialize=%v", materialize), func(t *testing.T) {
+			source, err := omnisdk.NewRecursivePlan(page(0),
+				func(_ context.Context, frontier []omnisdk.Row) (omnisdk.Plan, error) {
+					next := frontier[0]["page"].(int) + 1
+					if next == pages {
+						return recursiveValues(), nil
+					}
+					return page(next), nil
+				}, omnisdk.RecursiveOptions{MaxIterations: pages, MaxRows: pages * pageRows}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{Address: "test.cte", Materialize: materialize},
+				func(relation omnisdk.Relation) (omnisdk.Plan, error) {
+					return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
+						return relation.Open(ctx, nil)
+					}), nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseline := heap()
+			rows, err := plan.Open(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			halves := [2]uint64{baseline, baseline}
+			count := 0
+			for rows.Next() {
+				if row := rows.Row(); row["page"] != count/pageRows || len(row["payload"].(string)) != payloadBytes {
+					t.Fatalf("unexpected row at index %d", count)
+				}
+				if count%pageRows == 0 {
+					half := count / (pages * pageRows / 2)
+					halves[half] = max(halves[half], heap())
+				}
+				count++
+			}
+			if err := rows.Err(); err != nil || count != pages*pageRows {
+				t.Fatalf("read %d rows: %v", count, err)
+			}
+			peak := max(halves[0], halves[1])
+			growth := peak - baseline
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			finished := heap()
+			t.Logf("live heap bytes: baseline=%d first-half peak=%d second-half peak=%d after close=%d; expanded page=%d",
+				baseline, halves[0], halves[1], finished, pageBytes)
+			if materialize && growth < pages*pageBytes/2 {
+				t.Fatalf("materialized control did not retain the collection: %d bytes", growth)
+			}
+			if !materialize {
+				if growth > 8*pageBytes {
+					t.Fatalf("heap growth %d exceeds eight expanded pages (%d bytes)", growth, 8*pageBytes)
+				}
+				if halves[0] < baseline+pageBytes/4 || halves[1] > halves[0]+pageBytes || peak < finished+pageBytes/2 {
+					t.Fatal("expected heap growth, a steady second half, and reclamation after close")
+				}
+			}
+		})
 	}
 }

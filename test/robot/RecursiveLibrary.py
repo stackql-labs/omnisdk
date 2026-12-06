@@ -28,6 +28,7 @@ class RecursiveLibrary:
         lock = threading.Lock()
         partitions = threading.Barrier(2)
         independent = threading.Event()
+        first_row = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -45,7 +46,10 @@ class RecursiveLibrary:
                     except threading.BrokenBarrierError:
                         self.send_error(500, "recursive partitions did not overlap")
                         return
-                    if mode == "overlap" and not independent.wait(timeout=5):
+                    if mode == "stream" and not first_row.wait(timeout=5):
+                        self.send_error(500, "CTE output did not arrive during recursion")
+                        return
+                    if mode == "stream" and not independent.wait(timeout=5):
                         self.send_error(500, "independent work did not start during recursion")
                         return
                 children = {"root": ["a", "b"], "a": ["c"], "b": ["c"], "c": ["a"], "independent": ["outside"]}
@@ -62,16 +66,34 @@ class RecursiveLibrary:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                result = subprocess.run(
+                output = []
+                with tempfile.TemporaryFile(mode="w+") as errors, subprocess.Popen(
                     [self.binary, str(self.repo / "pkg/omnisdk/testdata/authreg"),
                      f"http://127.0.0.1:{server.server_port}", mode],
-                    capture_output=True, text=True, timeout=15,
-                )
+                    stdout=subprocess.PIPE, stderr=errors, text=True,
+                ) as process:
+                    def read_output():
+                        for line in process.stdout:
+                            row = json.loads(line)
+                            output.append(row["id"])
+                            if row["id"] in ("a", "b"):
+                                first_row.set()
+
+                    reader = threading.Thread(target=read_output)
+                    reader.start()
+                    try:
+                        status = process.wait(timeout=15)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                        reader.join()
+                    errors.seek(0)
+                    error_output = errors.read()
             finally:
                 server.shutdown()
                 worker.join()
-        assert result.returncode == 0, (result.stderr, events)
-        assert sorted(json.loads(line)["id"] for line in result.stdout.splitlines()) == ["a", "b", "c", "outside"]
+        assert status == 0, (error_output, events)
+        assert sorted(output) == ["a", "b", "c", "outside"]
         assert events.count("start c") == 1, events
         if mode == "strict":
             assert events.index("finish c") < events.index("start independent"), events

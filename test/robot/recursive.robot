@@ -5,8 +5,8 @@ Suite Setup       Build Recursive Runner
 Suite Teardown    Clean Recursive Runner
 
 *** Test Cases ***
-Recursive Traversal Runs Partitions In Parallel And Enforces The Default Barrier
+Recursive Traversal Runs Partitions In Parallel And Honors The Explicit Materialization Barrier
     Recursive Folders    strict
 
-Independent Main Work Runs Ahead When Explicitly Allowed
-    Recursive Folders    overlap
+Dependent Rows Flow Before Recursion Finishes By Default
+    Recursive Folders    stream

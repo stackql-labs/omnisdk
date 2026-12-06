@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"sync"
+	"sync/atomic"
 
+	"github.com/stackql-labs/omnisdk/internal/system_g/buffer"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/recursive"
 )
@@ -26,9 +28,13 @@ type RecursiveOptions struct {
 type RecursiveQueryOptions struct {
 	Address string                `json:"address" yaml:"address"`
 	Columns map[string]ColumnType `json:"columns" yaml:"columns"`
-	// AllowIndependentWork permits the main plan to start during recursion.
-	// The host must establish that it is safe for the two plans to overlap.
-	AllowIndependentWork bool `json:"allow_independent_work,omitempty" yaml:"allow_independent_work,omitempty"`
+	// Materialize waits for successful recursion before opening the main plan
+	// and allows repeated scans. By default the main plan overlaps recursion
+	// and may open the relation once per execution.
+	Materialize bool `json:"materialize,omitempty" yaml:"materialize,omitempty"`
+	// RowsAhead sets the default read-ahead for each streaming query stage.
+	// Zero uses one row. Negative allows unbounded read-ahead.
+	RowsAhead int `json:"rows_ahead,omitempty" yaml:"rows_ahead,omitempty"`
 }
 
 // RecursivePlan emits seed rows and successive recursive frontiers. It can
@@ -84,27 +90,34 @@ func (p *recursivePlan) Open(ctx context.Context) (Rows, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	run := p.start(ctx)
-	return &recursiveOutput{Rows: run.cursor(ctx), run: run}, nil
+	run := p.start(ctx, false)
+	return &recursiveOutput{Rows: &recursiveCursor{run: run, ctx: ctx}, run: run}, nil
 }
 
 type recursiveQuery struct {
-	source  *recursivePlan
-	main    Plan
-	overlap bool
+	source      *recursivePlan
+	main        Plan
+	materialize bool
+	rowsAhead   int
 }
 
 func (p *recursivePlan) WithQuery(options RecursiveQueryOptions, build func(Relation) (Plan, error)) (Plan, error) {
 	if build == nil {
 		return nil, errors.New("omnisdk: recursive query requires a main plan builder")
 	}
-	query := &recursiveQuery{source: p, overlap: options.AllowIndependentWork}
+	if options.RowsAhead == 0 {
+		options.RowsAhead = 1
+	}
+	query := &recursiveQuery{source: p, materialize: options.Materialize, rowsAhead: options.RowsAhead}
 	relation, err := NewRelation(options.Address, nil, options.Columns, func(ctx context.Context, _ map[string]any) (Rows, error) {
 		run, _ := ctx.Value(query).(*recursiveRun)
 		if run == nil {
 			return nil, fmt.Errorf("omnisdk: recursive relation %s is outside its execution", options.Address)
 		}
-		return run.cursor(ctx), nil
+		if !query.materialize && !run.opened.CompareAndSwap(false, true) {
+			return nil, fmt.Errorf("omnisdk: repeated scan of recursive relation %s requires materialization", options.Address)
+		}
+		return &recursiveCursor{run: run, ctx: ctx}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -120,8 +133,11 @@ func (q *recursiveQuery) Open(ctx context.Context) (Rows, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	run := q.source.start(ctx)
-	if !q.overlap {
+	if !q.materialize {
+		ctx = buffer.WithAhead(ctx, q.rowsAhead, 0)
+	}
+	run := q.source.start(ctx, q.materialize)
+	if q.materialize {
 		<-run.done
 		if run.err != nil {
 			run.cancel(nil)
@@ -141,51 +157,53 @@ func (q *recursiveQuery) Open(ctx context.Context) (Rows, error) {
 }
 
 type recursiveRun struct {
-	ctx     context.Context
-	cancel  context.CancelCauseFunc
-	done    chan struct{}
-	ready   *sync.Cond
-	rows    []Row
-	stopped bool
-	err     error
+	ctx         context.Context
+	cancel      context.CancelCauseFunc
+	done        chan struct{}
+	stream      chan Row
+	discard     chan struct{}
+	discardOnce sync.Once
+	opened      atomic.Bool
+	rows        []Row
+	err         error
 }
 
-func (p *recursivePlan) start(ctx context.Context) *recursiveRun {
+func (r *recursiveRun) discardOutput() {
+	r.discardOnce.Do(func() { close(r.discard) })
+}
+
+func (p *recursivePlan) start(ctx context.Context, materialize bool) *recursiveRun {
 	ctx, cancel := context.WithCancelCause(ctx)
-	run := &recursiveRun{ctx: ctx, cancel: cancel, done: make(chan struct{}), ready: sync.NewCond(&sync.Mutex{})}
+	run := &recursiveRun{ctx: ctx, cancel: cancel, done: make(chan struct{}), discard: make(chan struct{})}
+	if !materialize {
+		run.stream = make(chan Row)
+	}
 	go func() {
 		defer close(run.done)
-		err := recursive.Run(ctx, p, p.options, func(row Row) {
-			run.ready.L.Lock()
-			run.rows = append(run.rows, row)
-			run.ready.Broadcast()
-			run.ready.L.Unlock()
+		if run.stream != nil {
+			defer close(run.stream)
+		}
+		run.err = recursive.Run(ctx, p, p.options, func(row Row) {
+			if materialize {
+				run.rows = append(run.rows, row)
+				return
+			}
+			select {
+			case run.stream <- row:
+			case <-run.discard:
+			case <-ctx.Done():
+			}
 		})
-		run.ready.L.Lock()
-		run.stopped, run.err = true, err
-		run.ready.Broadcast()
-		run.ready.L.Unlock()
-		if err != nil {
-			cancel(err)
+		if run.err != nil {
+			cancel(run.err)
 		}
 	}()
 	return run
 }
 
-func (r *recursiveRun) cursor(ctx context.Context) Rows {
-	cursor := &recursiveCursor{run: r, ctx: ctx}
-	cursor.stop = context.AfterFunc(ctx, func() {
-		r.ready.L.Lock()
-		r.ready.Broadcast()
-		r.ready.L.Unlock()
-	})
-	return cursor
-}
-
 type recursiveCursor struct {
 	run     *recursiveRun
 	ctx     context.Context
-	stop    func() bool
 	index   int
 	current Row
 	err     error
@@ -193,33 +211,45 @@ type recursiveCursor struct {
 }
 
 func (c *recursiveCursor) Next() bool {
+	c.current = nil
 	if c.closed {
 		return false
-	}
-	r := c.run
-	r.ready.L.Lock()
-	defer r.ready.L.Unlock()
-	for c.index == len(r.rows) && !r.stopped && c.ctx.Err() == nil {
-		r.ready.Wait()
 	}
 	if c.ctx.Err() != nil {
 		c.err = context.Cause(c.ctx)
 		return false
 	}
-	if c.index == len(r.rows) {
-		c.err = r.err
-		return false
+	r := c.run
+	if r.stream == nil {
+		if c.index == len(r.rows) {
+			return false
+		}
+		c.current = maps.Clone(r.rows[c.index])
+		c.index++
+		return true
 	}
-	c.current = maps.Clone(r.rows[c.index])
-	c.index++
-	return true
+	select {
+	case row, ok := <-r.stream:
+		if ok {
+			c.current = maps.Clone(row)
+			return true
+		}
+		<-r.done
+		c.err = r.err
+	case <-c.ctx.Done():
+		c.err = context.Cause(c.ctx)
+	}
+	return false
 }
 
 func (c *recursiveCursor) Row() Row   { return c.current }
 func (c *recursiveCursor) Err() error { return c.err }
 func (c *recursiveCursor) Close() error {
 	c.closed = true
-	c.stop()
+	c.current = nil
+	if c.run.stream != nil {
+		c.run.discardOutput()
+	}
 	return nil
 }
 
@@ -237,6 +267,7 @@ func (r *recursiveOutput) Next() bool {
 	if r.Rows.Next() {
 		return true
 	}
+	r.run.discardOutput()
 	if err := r.Rows.Err(); err != nil {
 		r.run.cancel(err)
 	}

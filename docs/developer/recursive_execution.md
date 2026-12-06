@@ -17,19 +17,37 @@ still owns SQL parsing, type coercion, and equality semantics.
    normal System G scheduling internally.
 4. Call `WithQuery` to bind the recursive result as a read-only relation in the
    main plan. Use the relation in the normal query resolver or graph planner.
-   The default waits for the recursive plan to succeed before opening the
-   main plan. With `AllowIndependentWork`, independent exchanges can start
-   early and relation consumers block only when they need a row that has yet
-   to arrive. Enable overlap only when the host has established that the
-   effects can safely interleave.
+   The main plan opens during recursion by default. Its single scan receives
+   rows as they arrive and applies backpressure to the producer. Streaming
+   recursive plans default to one row of read-ahead per stage. Set
+   `RecursiveQueryOptions.RowsAhead` to change that default. Set
+   `Materialize` if the main plan needs repeated scans or must wait for
+   recursion to succeed before starting work.
 
-Each open has its own working frontier, duplicate set, and relation rows.
-Columns must contain immutable values. Recursive rows are retained for
-multiple scans within the main query. The row limit bounds the number of
-candidates examined, including duplicates. It does not bound row width.
+Each open has its own working frontier and, for UNION, a duplicate set.
+Columns must contain immutable values. Streaming UNION ALL retains the
+working frontiers and in-flight rows. UNION also retains distinct keys across
+iterations. Materialization retains the entire result. The row limit counts
+candidates, including duplicates.
 Parallel partitions have no defined output order. A failed recursion can
-leave partial output in overlap mode. Close cancels remaining work and
+leave partial output in streaming mode. Close cancels remaining work and
 waits for recursive cursors to finish. Child plans retain their usual access,
 journal, and effect rules.
 
 StackQL SQL syntax and its session settings belong to the host integration.
+
+## Profiling recursive memory
+
+Build the test binary with `go test -c -o /tmp/omni-recursive.test ./pkg/omnisdk`.
+On macOS, run `/usr/bin/time -l /tmp/omni-recursive.test -test.v -test.run 'TestRecursiveQueryWorkingSetHeap/materialize=false'`
+and read maximum resident set size and peak memory footprint in bytes. On Linux, use GNU `/usr/bin/time -v`
+with the same test arguments and read maximum resident set size in KiB.
+Timing the binary directly excludes the Go build.
+
+The test samples Go's `/gc/heap/live:bytes` after collection. Compare the
+pre-query baseline, the peaks in each half of the result, and the sample
+after cursor close. The heap should grow as the first frontiers fill, stay
+in the same range while the second half emits rows, then shrink after close.
+Subtract the baseline from the largest sample and divide by the largest
+expanded page’s payload bytes. The streaming test caps this ratio at eight and
+uses materialization as a full-retention control.
