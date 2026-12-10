@@ -13,3 +13,5 @@ test/corpus/registry/
 
 __pycache__/
 *.py[cod]
+
+stackql_mcp*.log
