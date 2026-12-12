@@ -1,0 +1,45 @@
+# Provider-document merge patch for google.compute. Proposed beta and transform syntax.
+components:
+  x-stackQL-resources:
+    instances:
+      methods:
+        insert:
+          beta:
+            zone:
+              from:
+                $ref: '#/components/x-stackQL-resources/zones/methods/get'
+            machineType:
+              from:
+                $ref: '#/components/x-stackQL-resources/machine_types/methods/get'
+            subnetwork:
+              from:
+                $ref: '#/components/x-stackQL-resources/subnetworks/methods/get'
+            bootDisk:
+              from:
+                $ref: '#/components/x-stackQL-resources/disks/methods/get'
+            serviceAccount:
+              from:
+                provider: google
+                service: iam
+                $ref: '#/components/x-stackQL-resources/service_accounts/methods/get'
+          # Each inbox alias holds the upstream row. T_in selects the request values.
+          transform:
+            type: starlark
+            body: |
+              {
+                "path": {
+                  "zone": inbox["zone"]["name"]
+                },
+                "body": {
+                  "machineType": inbox["machineType"]["selfLink"],
+                  "networkInterfaces": [
+                      {"subnetwork": inbox["subnetwork"]["selfLink"]}
+                  ],
+                  "disks": [
+                      {"source": inbox["bootDisk"]["selfLink"], "boot": True}
+                  ],
+                  "serviceAccounts": [
+                      {"email": inbox["serviceAccount"]["email"]}
+                  ]
+                },
+              }
