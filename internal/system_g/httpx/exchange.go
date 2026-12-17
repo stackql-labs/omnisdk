@@ -517,10 +517,14 @@ func wholeParam(s string) string {
 	return ""
 }
 
+// IsPlaceholder reports whether s is exactly one {name} placeholder that substitution resolves.
+func IsPlaceholder(s string) bool { return wholeParam(s) != "" }
+
 // A parameter name may carry dots and hyphens: AWS's Query API indexes list parameters as
 // Filter.1.Name, and a pattern of word characters alone leaves those placeholders unsubstituted and
-// sends the template text as the value.
-var reParam = regexp.MustCompile(`\{([a-zA-Z0-9_.-]+)\}`)
+// sends the template text as the value. Likewise statuses[] and $filter. Kept narrow: raw JSON
+// bodies are substituted too.
+var reParam = regexp.MustCompile(`\{([a-zA-Z0-9_.\[\]$-]+)\}`)
 
 // subst replaces every {name} in s with the bound value (empty if absent).
 func subst(s string, bound map[string]any) string {
