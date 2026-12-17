@@ -949,7 +949,11 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 		}
 		if gx, ok := ex.(aot.GraphQLExchange); ok {
 			if graph, ok := gx.GraphQL(); ok {
-				send := newGraphQLOperator(graph, resp.ObjectKey(), rowReq, rowBound, reqT, o.queryLimit, o.baseURL)
+				var declared []string
+				for _, p := range req.Parameters() {
+					declared = append(declared, p.Name())
+				}
+				send := newGraphQLOperator(graph, resp.ObjectKey(), rowReq, rowBound, declared, reqT, o.queryLimit, o.baseURL)
 				send.strict = o.strictSelection
 				if hasProgram {
 					send.responseProgram = program(reg, tr.Type(), tr.Body(), dslContext(resp, rowPath))

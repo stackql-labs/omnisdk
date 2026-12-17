@@ -189,6 +189,65 @@ func TestGraphQLResponseProgramMayProduceArray(t *testing.T) {
 	}
 }
 
+func TestGraphQLQueryTemplateParameters(t *testing.T) {
+	const optional = "      parameters:\n        - {name: x, in: query, required: false, schema: {type: string}}\n"
+	const withLimit = optional + "        - {name: limit, in: query, required: false, schema: {type: integer}}\n"
+	const guardedLimit = `q({{ if .limit }}limit: {{ .limit }}{{ end }})`
+	for _, test := range []struct {
+		name, params, query string
+		inputs              map[string]any
+		limit               int
+		want, wantError     string
+	}{
+		{"if omits unsupplied optional", optional, `q({{ if .x }}x: {{ .x }}{{ end }})`, nil, 0, "q()", ""},
+		{"if or omits unsupplied optional", optional, `q({{ if or .x }}x: {{ .x }}{{ end }})`, nil, 0, "q()", ""},
+		{"supplied optional is sent", optional, `q({{ if .x }}x: {{ .x }}{{ end }})`, map[string]any{"x": "one"}, 0, "q(x: one)", ""},
+		{"undeclared name fails", optional, `q({{ if .y }}y{{ end }})`, nil, 0, "", `map has no entry for key "y"`},
+		{"unguarded nil fails", optional, `q(x: {{ .x }})`, nil, 0, "", "no value"},
+		{"SQL LIMIT is sent", withLimit, guardedLimit, nil, 2, "q(limit: 2)", ""},
+		{"supplied limit is sent without SQL LIMIT", withLimit, guardedLimit, map[string]any{"limit": 5}, 0, "q(limit: 5)", ""},
+		{"declared limit is left off without SQL LIMIT", withLimit, guardedLimit, nil, 0, "q()", ""},
+		{"undeclared limit defaults to 100", optional, `q(first: {{ .limit }})`, nil, 0, "q(first: 100)", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				sent = append(sent, body["query"])
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"data":{}}`)
+			}))
+			defer server.Close()
+			document := strings.Replace(transformedGraphQLDocument, "__PROGRAM__", `{"result":[{"datetime":"x","requests":1}],"more":false}`, 1)
+			document = strings.Replace(document, "query { viewer { zones(first: {{ .limit }}{{ .cursor }}) { httpRequests1hGroups { dimensions { datetime } sum { requests } } } } }", test.query, 1)
+			document = strings.Replace(document, "      x-stackQL-graphQL:\n", test.params+"      x-stackQL-graphQL:\n", 1)
+			p, err := docx.SelectPlan([]byte(document), "analytics", test.inputs, registry(t), docx.WithBaseURL(server.URL), docx.WithQueryLimit(test.limit))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			records := plan.ComposeRows(1, p).Open(ctx)
+			for records.Next(ctx) {
+			}
+			err = records.Err()
+			records.Close()
+			server.Close()
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || len(sent) != 0 {
+					t.Fatalf("error=%v sent=%q; want %q before any request", err, sent, test.wantError)
+				}
+				return
+			}
+			if err != nil || len(sent) != 1 || sent[0] != test.want {
+				t.Fatalf("error=%v sent=%q; want %q", err, sent, test.want)
+			}
+		})
+	}
+}
+
 type graphQLRawObserver struct {
 	t         *testing.T
 	responses atomic.Int32

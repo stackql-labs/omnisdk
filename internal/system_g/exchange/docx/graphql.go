@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -20,6 +21,7 @@ type graphQLOperator struct {
 	spec                              aot.GraphQL
 	req                               httpx.Request
 	bound                             map[string]any
+	declared                          []string
 	transforms                        []facade.Transform
 	responseProgram, responseObserver facade.Transform
 	strict                            bool
@@ -29,9 +31,10 @@ type graphQLOperator struct {
 	err                               error
 }
 
-func newGraphQLOperator(spec aot.GraphQL, fallback string, req httpx.Request, bound map[string]any, transforms []facade.Transform, limit int, base string) *graphQLOperator {
-	g := &graphQLOperator{spec: spec, req: req, bound: bound, transforms: transforms, limit: limit}
-	if limit <= 0 {
+func newGraphQLOperator(spec aot.GraphQL, fallback string, req httpx.Request, bound map[string]any, declared []string, transforms []facade.Transform, limit int, base string) *graphQLOperator {
+	g := &graphQLOperator{spec: spec, req: req, bound: bound, declared: declared, transforms: transforms, limit: limit}
+	// Without a SQL LIMIT a declared limit parameter keeps its own value; templates such as first: {{ .limit }} need one.
+	if limit <= 0 && !slices.Contains(declared, "limit") {
 		g.limit = 100
 	}
 	selection := spec.Selection()
@@ -95,14 +98,24 @@ func (g *graphQLOperator) run(ctx context.Context, buf facade.Buffer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		args := make(map[string]any, len(g.bound)+2)
+		args := make(map[string]any, len(g.declared)+len(g.bound)+2)
+		// An unsupplied declared parameter is nil, so {{ if .x }} omits it; an undeclared name still fails.
+		for _, name := range g.declared {
+			args[name] = nil
+		}
 		for k, v := range g.bound {
 			args[k] = v
 		}
-		args["limit"], args["cursor"] = g.limit, fragment
+		if g.limit > 0 {
+			args["limit"] = g.limit
+		}
+		args["cursor"] = fragment
 		var query bytes.Buffer
 		if err := g.query.Execute(&query, args); err != nil {
 			return fmt.Errorf("graphql query template: %w", err)
+		}
+		if strings.Contains(query.String(), "<no value>") {
+			return fmt.Errorf("graphql query template: a parameter with no value is rendered outside {{ if }}")
 		}
 		bound := make(map[string]any, len(g.bound)+1)
 		for k, v := range g.bound {
