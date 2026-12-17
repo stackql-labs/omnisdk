@@ -666,6 +666,10 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 			continue // an optional parameter nobody supplied is absent, not empty
 		}
 		tmpl := "{" + p.Name() + "}"
+		// An unresolved placeholder goes out as the value with no error, so refuse it before any request.
+		if (p.In() == aot.InQuery || p.In() == aot.InHeader) && !httpx.IsPlaceholder(tmpl) {
+			return nil, fmt.Errorf("docx: exchange %q parameter %q (in %s) cannot be sent: its name cannot form a placeholder", ex.Name(), p.Name(), p.In())
+		}
 		switch p.In() {
 		case aot.InQuery:
 			if hreq.Query == nil {

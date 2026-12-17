@@ -107,6 +107,8 @@ type document struct {
 		Parameters map[string]pathParam `yaml:"parameters"`
 		// Responses are shared response declarations an operation reaches by $ref.
 		Responses map[string]opResponse `yaml:"responses"`
+		// RequestBodies are shared request body declarations an operation reaches by $ref.
+		RequestBodies map[string]opRequestBody `yaml:"requestBodies"`
 	} `yaml:"components"`
 }
 
@@ -218,16 +220,21 @@ type pathOp struct {
 	OperationID string       `yaml:"operationId"`
 	Parameters  []pathParam  `yaml:"parameters"`
 	// RequestBody declares the media type and schema used to validate caller-supplied fields.
-	RequestBody struct {
-		Required bool `yaml:"required"`
-		Content  map[string]struct {
-			Schema yaml.Node `yaml:"schema"`
-		} `yaml:"content"`
-	} `yaml:"requestBody"`
+	RequestBody opRequestBody `yaml:"requestBody"`
 	// Responses carry the declared response shape. Only the success response is read: an error
 	// response describes a failure, and projecting rows out of one would be reporting a fault as
 	// data.
 	Responses map[string]opResponse `yaml:"responses"`
+}
+
+// opRequestBody is a declared request body: its content, or a $ref to a shared one under
+// components/requestBodies.
+type opRequestBody struct {
+	Ref      string `yaml:"$ref"`
+	Required bool   `yaml:"required"`
+	Content  map[string]struct {
+		Schema yaml.Node `yaml:"schema"`
+	} `yaml:"content"`
 }
 
 // opResponse is a declared response: its content, or a $ref to a shared one under
@@ -387,6 +394,13 @@ func (d *document) resolve(name, mName string, withBeta bool) (aot.AOTExchange, 
 	var op pathOp
 	if err := node.Decode(&op); err != nil {
 		return nil, fmt.Errorf("stackqldoc: resource %q method %q: decode %s %s: %w", name, mName, httpVerb, path, err)
+	}
+	for hops := 0; op.RequestBody.Ref != "" && hops < 8; hops++ {
+		shared, ok := d.Components.RequestBodies[lastSegment(op.RequestBody.Ref)]
+		if !ok {
+			break
+		}
+		op.RequestBody = shared
 	}
 	if len(op.Servers) == 0 {
 		if declaration, present := d.Paths[path]["servers"]; present {
@@ -725,12 +739,7 @@ func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTEx
 	url := strings.TrimRight(serverURL(srv.URL), "/") + route
 	var bodySchema aot.Schema
 	var bodyRootName string
-	var bodyTypes []string
-	for media := range op.RequestBody.Content {
-		bodyTypes = append(bodyTypes, media)
-	}
-	sort.Strings(bodyTypes)
-	for _, media := range bodyTypes {
+	if media := bodyMediaType(op, m.Request.MediaType); media != "" {
 		node := op.RequestBody.Content[media].Schema
 		components := map[string]*yaml.Node{}
 		for name, value := range d.Components.Schemas {
@@ -754,7 +763,6 @@ func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTEx
 				bodyRootName = title.Value
 			}
 		}
-		break
 	}
 	if bodySchema != nil {
 		base := map[string]any{}
@@ -804,7 +812,7 @@ func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTEx
 			serverSpecs:       aot.CloneServerVariableSpecs(specs),
 			transportDefaults: serverTransportDefaults(srv),
 			bodySchema:        bodySchema,
-			bodyMediaType:     bodyMediaType(op),
+			bodyMediaType:     bodyMediaType(op, m.Request.MediaType),
 			translate:         m.Config.RequestTranslate.Algorithm,
 			transpose:         m.Config.QueryParamTranspose.Algorithm,
 		},
@@ -865,18 +873,17 @@ func (d *document) pagination(m method, op pathOp, schema aot.Schema, verb strin
 	return pagination{req: tokenSpec{Key: "pageToken", Location: "query"}, resp: tokenSpec{Key: "nextPageToken", Location: "body"}}
 }
 
-// bodyMediaType is how the operation writes its request body, empty where it declares none. A
-// document states one content type per body; where it somehow states several, the first in sorted
-// order is taken so the same document always compiles the same way.
-func bodyMediaType(op pathOp) string {
-	types := make([]string, 0, len(op.RequestBody.Content))
-	for mt := range op.RequestBody.Content {
-		types = append(types, mt)
+// bodyMediaType is how the operation writes its request body, empty where it declares none: the
+// method's declared media type where the operation has it, else the first in sorted order so the
+// same document always compiles the same way.
+func bodyMediaType(op pathOp, declared string) string {
+	if _, present := op.RequestBody.Content[declared]; present {
+		return declared
 	}
+	types := slices.Sorted(maps.Keys(op.RequestBody.Content))
 	if len(types) == 0 {
 		return ""
 	}
-	sort.Strings(types)
 	return types[0]
 }
 
