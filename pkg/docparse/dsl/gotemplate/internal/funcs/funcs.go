@@ -27,13 +27,14 @@ func Map() template.FuncMap {
 				return "", err
 			}
 			match := r.FindStringSubmatch(input)
+			if match == nil {
+				// A response transform fails its statement this way, as it did in any-sdk.
+				return "", fmt.Errorf("no match found for pattern %q in input %q", pattern, input)
+			}
 			if len(match) > 1 {
 				return match[1], nil
 			}
-			if len(match) > 0 {
-				return match[0], nil
-			}
-			return "", nil
+			return match[0], nil
 		},
 		"toJson":            ToJSON,
 		"jsonMapFromString": JSONMapFromString,

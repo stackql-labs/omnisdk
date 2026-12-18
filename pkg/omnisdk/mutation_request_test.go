@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stackql-labs/omnisdk/pkg/docparse/aot"
@@ -107,6 +108,126 @@ components:
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A GraphQL API answers 200 with an errors array; the document's response transform turns that into
+// a failed match, which must fail the statement whether or not it reads the response.
+func TestFailingResponseTransformFailsTheMutation(t *testing.T) {
+	root := t.TempDir()
+	provider := []byte("name: demo\nproviderServices:\n  service:\n    service: {$ref: service.yaml}\n")
+	document := []byte(`openapi: 3.0.0
+servers: [{url: https://example.test}]
+paths:
+  /projects:
+    post:
+      requestBody: {content: {application/json: {schema: {type: object, properties: {name: {type: string}}}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+  /projects/{id}:
+    patch:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody: {content: {application/json: {schema: {type: object, properties: {name: {type: string}}}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+  /projects/{id}/restart:
+    post:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Project'}}}}
+components:
+  schemas:
+    Project: {type: object, properties: {id: {type: string}, name: {type: string}}}
+  x-stackQL-resources:
+    projects:
+      methods:
+        create:
+          operation: {$ref: '#/paths/~1projects/post'}
+          request: {mediaType: application/json}
+          response: &failing
+            mediaType: application/json
+            openAPIDocKey: '200'
+            transform:
+              type: golang_template_json_v0.3.0
+              body: '{{- if index . "errors" -}}{{- $m := "" -}}{{- range $i, $e := index . "errors" -}}{{- if $i -}}{{- $m = printf "%s; %v" $m (index $e "message") -}}{{- else -}}{{- $m = printf "%v" (index $e "message") -}}{{- end -}}{{- end -}}{{ getRegexpFirstMatch (printf "graphql error: %s" $m) "^(no_graphql_errors)$" }}{{- else -}}{{ toJson . }}{{- end -}}'
+        update:
+          operation: {$ref: '#/paths/~1projects~1{id}/patch'}
+          request: {mediaType: application/json}
+          response: *failing
+        delete:
+          operation: {$ref: '#/paths/~1projects~1{id}/delete'}
+          response: *failing
+        restart:
+          operation: {$ref: '#/paths/~1projects~1{id}~1restart/post'}
+          response: *failing
+      sqlVerbs:
+        insert: [{$ref: '#/components/x-stackQL-resources/projects/methods/create'}]
+        update: [{$ref: '#/components/x-stackQL-resources/projects/methods/update'}]
+        delete: [{$ref: '#/components/x-stackQL-resources/projects/methods/delete'}]
+`)
+	for name, data := range map[string][]byte{"provider.yaml": provider, "service.yaml": document} {
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"errors":[{"message":"Project name is not available"}],"data":null}`)
+	}))
+	defer server.Close()
+	const address = "stackql_unstable_demo.service.projects"
+	returning := []query.Output{query.NewOutput("id", query.NewColumn("p", "id"))}
+	byID := []query.Predicate{query.NewEq(query.NewColumn("p", "id"), query.NewLiteral("p1"))}
+	statement := func(verb string, target query.Target, where []query.Predicate, ret []query.Output) omnisdk.Graph {
+		unresolved, err := query.NewMutation(target, nil, where, ret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		table, err := omnisdk.DescribeMutation(root, address, verb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"p": table})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resolved.Graph()
+	}
+	exec := func(method string) omnisdk.Graph {
+		graph, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewExecNode("p", address, method, map[string]string{"id": "p1"}, nil)}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return graph
+	}
+	insert := query.NewInsert(query.NewResource("p", address), query.NewAssignment("data__name", query.NewLiteral("trigger-error")))
+	update := query.NewUpdate(query.NewResource("p", address), query.NewAssignment("data__name", query.NewLiteral("trigger-error")))
+	for name, graph := range map[string]omnisdk.Graph{
+		"insert":           statement("insert", insert, nil, nil),
+		"insert returning": statement("insert", insert, nil, returning),
+		"update":           statement("update", update, byID, nil),
+		"update returning": statement("update", update, byID, returning),
+		"exec":             exec("restart"),
+		"exec delete":      exec("delete"),
+	} {
+		planned, err := omnisdk.NewGraphQuery(root, graph, omnisdk.Args{Endpoint: server.URL})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		rows, err := planned.Open(context.Background())
+		if err == nil {
+			for rows.Next() {
+			}
+			err = rows.Err()
+			rows.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), `in input "graphql error: Project name is not available"`) {
+			t.Errorf("%s: err = %v, want the API message", name, err)
+		}
 	}
 }
 

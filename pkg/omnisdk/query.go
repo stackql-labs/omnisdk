@@ -59,13 +59,18 @@ func DescribeTable(dir, address string, opts ...stackqldoc.Option) (Table, error
 // DescribeMethod describes one explicitly named operation, including methods
 // that have no SQL verb mapping.
 func DescribeMethod(dir, address, method string, opts ...stackqldoc.Option) (MethodSignature, error) {
-	table, err := describeTable(dir, address, "exec", opts...)
+	described, err := describeTable(dir, address, "exec", opts...)
 	if err != nil {
 		return nil, err
 	}
-	for _, signature := range table.Methods() {
+	for _, signature := range described.Methods() {
 		if signature.Method() == method {
 			return signature, nil
+		}
+	}
+	if resolver, ok := described.(table).catalog.(aot.MethodOperation); ok {
+		if _, declared, err := resolver.Operation(address, method); declared && err != nil {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("omnisdk: %s declares no method %q", address, method)

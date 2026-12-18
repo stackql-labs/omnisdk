@@ -509,6 +509,12 @@ type ResourceNames interface {
 	ResourceNames(service string) (map[string]string, error)
 }
 
+// MethodOperation resolves one declared method, with the error Operations drops while siblings
+// resolve. declared is false when the resource has no such method.
+type MethodOperation interface {
+	Operation(path, method string) (exchange AOTExchange, declared bool, err error)
+}
+
 // NamedSchema preserves the document identity of a referenced schema.
 type NamedSchema interface{ SchemaName() string }
 

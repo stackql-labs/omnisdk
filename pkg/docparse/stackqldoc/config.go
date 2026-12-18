@@ -40,6 +40,15 @@ type lifecycleSpec struct {
 	Interval        string            `yaml:"interval"`
 	MaxAttempts     int               `yaml:"max_attempts"`
 	Bind            map[string]string `yaml:"bind"`
+	// defaulted is set when a built-in default, not a document, chose the state derivation.
+	defaulted bool
+}
+
+// declaresStateDerivation reports whether c chose its state derivation itself.
+func (c config) declaresStateDerivation() bool {
+	lifecycle, _ := c.raw["lifecycle"].(map[string]any)
+	_, declared := lifecycle["state_derivation"]
+	return declared && c.Lifecycle != nil && !c.Lifecycle.defaulted
 }
 
 //go:embed defaults/*.yaml
@@ -74,6 +83,9 @@ var configDefaults = func() []configDefault {
 			var decoded config
 			if err := yaml.Unmarshal(encoded, &decoded); err != nil {
 				panic(err)
+			}
+			if decoded.Lifecycle != nil {
+				decoded.Lifecycle.defaulted = true
 			}
 			declarations[index].decoded = &decoded
 		}
@@ -165,6 +177,9 @@ func resolveConfig(path []string, levels ...config) (config, error) {
 	var resolved config
 	if err := yaml.Unmarshal(data, &resolved); err != nil {
 		return config{}, fmt.Errorf("config: %w", err)
+	}
+	if resolved.Lifecycle != nil {
+		resolved.Lifecycle.defaulted = !slices.ContainsFunc(levels, config.declaresStateDerivation)
 	}
 	return resolved, nil
 }

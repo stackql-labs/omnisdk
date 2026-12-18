@@ -229,6 +229,26 @@ func (c *catalog) Operations(addr, verb string) ([]aot.AOTExchange, error) {
 	return doc.Verb(res, verb)
 }
 
+func (c *catalog) Operation(addr, method string) (aot.AOTExchange, bool, error) {
+	_, svc, res, err := c.split(addr)
+	if err != nil {
+		return nil, false, err
+	}
+	doc, err := c.doc(svc)
+	if err != nil {
+		return nil, false, err
+	}
+	d, ok := doc.(*document)
+	if !ok {
+		return nil, false, nil
+	}
+	if _, declared := d.Components.Resources[res].Methods[method]; !declared {
+		return nil, false, nil
+	}
+	ex, err := d.resolve(res, method, true)
+	return ex, true, err
+}
+
 func (c *catalog) Exchange(addr string) (aot.AOTExchange, error) {
 	prov, svc, res, err := c.split(addr)
 	if err != nil {
