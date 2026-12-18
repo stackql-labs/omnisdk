@@ -1,6 +1,10 @@
 package omnisdk_test
 
 import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -85,5 +89,81 @@ components:
 		if !reflect.DeepEqual(names, want) {
 			t.Fatalf("detail=%v: columns=%v want=%v", detail, names, want)
 		}
+	}
+}
+
+func TestStarKeepsDeclaredFieldOverUndeclaredAlias(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"data":[{"identifier":"ref","pool_mode":"transaction","connection_string":"snake","connectionString":"camel"}]}`)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "services"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"provider.yaml": "name: p\nproviderServices:\n  s:\n    service: {$ref: 'services/s.yaml'}\nconfig: {snake_case_aliases: true}\n",
+		"services/s.yaml": `openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /pooler:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {type: object, properties: {identifier: {type: string}, pool_mode: {type: string}, connection_string: {type: string}}}
+components:
+  x-stackQL-resources:
+    pooler_configs:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1pooler/get'}
+          response: {mediaType: application/json, objectKey: $.data}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/pooler_configs/methods/list'}]
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.pooler_configs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := query.New([]query.Join{query.NewJoin(query.NewResource("c", table.Address()), query.Base)}, nil, []query.Output{query.NewOutput("", query.NewStar("c"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"c": table})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := plan.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []map[string]any
+	for rows.Next() {
+		got = append(got, rows.Row())
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{{"identifier": "ref", "pool_mode": "transaction", "connection_string": "snake"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }

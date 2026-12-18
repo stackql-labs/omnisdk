@@ -264,25 +264,32 @@ func canonicalName(t Table, name string) string {
 			}
 		}
 	}
-	for _, method := range t.Methods() {
-		s, ok := method.(docSignature)
-		if !ok {
-			continue
-		}
-		shape, ok := s.ex.Request().(aot.RequestShape)
-		if !ok {
-			continue
-		}
-		naming := namespace.NewNaming(shape.NativeCasing(), true)
-		for _, p := range s.ex.Request().Parameters() {
-			wire := p.Name()
-			if name == wire || (shape.NativeCasing() != "" && name == naming.Surface(wire)) {
-				return p.Name()
+	// Exact parameter names, then parameter aliases, then response columns, each across every
+	// method, so neither select nor declaration order picks the match.
+	for pass := range 3 {
+		for _, method := range t.Methods() {
+			s, ok := method.(docSignature)
+			if !ok {
+				continue
 			}
-		}
-		if shape.SnakeCaseAliases() && s.row() != nil {
-			if _, ok := s.row().Property(name); ok {
-				return s.responseName(name)
+			shape, ok := s.ex.Request().(aot.RequestShape)
+			if !ok {
+				continue
+			}
+			if pass == 2 {
+				if shape.SnakeCaseAliases() && s.row() != nil {
+					if _, ok := s.row().Property(name); ok {
+						return s.responseName(name)
+					}
+				}
+				continue
+			}
+			naming := namespace.NewNaming(shape.NativeCasing(), true)
+			for _, p := range s.ex.Request().Parameters() {
+				wire := p.Name()
+				if name == wire || (pass == 1 && shape.NativeCasing() != "" && name == naming.Surface(wire)) {
+					return p.Name()
+				}
 			}
 		}
 	}

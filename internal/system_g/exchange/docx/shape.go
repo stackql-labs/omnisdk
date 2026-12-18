@@ -245,6 +245,15 @@ func nestBodyInputs(body map[string]any, schema aot.Schema, algorithm string, na
 type rowNames struct {
 	naming namespace.Naming
 	scope  map[string]any
+	row    aot.Schema
+}
+
+func (n rowNames) declares(key string) bool {
+	if n.row == nil {
+		return false
+	}
+	_, ok := n.row.Property(key)
+	return ok
 }
 
 func (n rowNames) Apply(in facade.Page) (facade.Record, error) {
@@ -256,13 +265,22 @@ func (n rowNames) Apply(in facade.Page) (facade.Record, error) {
 	if !ok {
 		return nil, fmt.Errorf("response row is not an object")
 	}
-	out := map[string]any{}
-	for key, v := range m {
-		name := n.naming.Surface(key)
-		if _, exists := out[name]; exists {
-			return nil, fmt.Errorf("response fields collide at SQL alias %q", name)
+	out, declaredAlias := map[string]any{}, map[string]bool{}
+	// Declared fields claim aliases first, so map order never picks the winner.
+	for _, declared := range []bool{true, false} {
+		for key, v := range m {
+			if n.declares(key) != declared {
+				continue
+			}
+			name := n.naming.Surface(key)
+			if !declared && declaredAlias[name] {
+				continue
+			}
+			if _, exists := out[name]; exists {
+				return nil, fmt.Errorf("response fields collide at SQL alias %q", name)
+			}
+			out[name], declaredAlias[name] = v, declared
 		}
-		out[name] = v
 	}
 	// Native fields remain addressable by existing graph bindings; discovery and
 	// SQL star expansion use the provider's declared presentation names.
@@ -303,7 +321,7 @@ func (s rowScope) Apply(in facade.Page) (facade.Record, error) {
 	return bind.NewDocRecord(out), nil
 }
 
-func namedRows(op facade.Operator, req aot.Request, bindings ...map[string]any) facade.Operator {
+func namedRows(op facade.Operator, req aot.Request, row aot.Schema, bindings ...map[string]any) facade.Operator {
 	scope := map[string]any{}
 	if len(bindings) > 0 {
 		for _, p := range req.Parameters() {
@@ -315,7 +333,7 @@ func namedRows(op facade.Operator, req aot.Request, bindings ...map[string]any) 
 		}
 	}
 	if shape, ok := req.(aot.RequestShape); ok && shape.SnakeCaseAliases() {
-		return exchange.NewTransformExchange(0, op, rowNames{naming: namespace.NewNaming(shape.NativeCasing(), true), scope: scope}, 1)
+		return exchange.NewTransformExchange(0, op, rowNames{naming: namespace.NewNaming(shape.NativeCasing(), true), scope: scope, row: row}, 1)
 	}
 	if len(scope) > 0 {
 		return exchange.NewTransformExchange(0, op, rowScope{scope}, 1)
