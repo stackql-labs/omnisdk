@@ -3,6 +3,7 @@ package omnisdk
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/record"
 	"github.com/stackql-labs/omnisdk/internal/system_g/value"
+	"github.com/stackql-labs/omnisdk/pkg/query"
 )
 
 // Two values share a join key exactly when compareValues calls them equal, so a probe finds what a
@@ -26,6 +28,43 @@ func TestJoinKeyAgreesWithCompare(t *testing.T) {
 			if got := oka && okb && ka == kb; got != eq {
 				t.Errorf("%#v vs %#v: keys equal = %v, compare equal = %v", a, b, got, eq)
 			}
+		}
+	}
+}
+
+// A boolean column equals SQLite's 1 and 0 when compared with a numeric literal.
+func TestBooleanComparesWithNumericLiteral(t *testing.T) {
+	col := query.NewColumn("f", "is_in_use")
+	zero, one := query.NewLiteral(int64(0)), query.NewLiteral(int64(1))
+	for _, c := range []struct {
+		name string
+		p    query.Predicate
+		want string
+	}{
+		{"= 0", query.NewEq(col, zero), "scratch"},
+		{"0 =", query.NewEq(zero, col), "scratch"},
+		{"= 1", query.NewEq(col, one), "datasets"},
+		{"<> 0", query.NewCompare(query.Ne, col, zero), "datasets"},
+		{"IN (0)", query.NewIn(col, query.NewCollection(zero)), "scratch"},
+		{"= false", query.NewEq(col, query.NewLiteral(false)), "scratch"},
+		{"= 'false'", query.NewEq(col, query.NewLiteral("false")), "scratch"},
+		{"= 2", query.NewEq(col, query.NewLiteral(int64(2))), ""},
+	} {
+		var got []string
+		for _, fs := range []struct {
+			name  string
+			inUse bool
+		}{{"datasets", true}, {"scratch", false}} {
+			truth, err := filterTransform{}.eval(c.p, map[string]any{hidden("f", "is_in_use"): fs.inUse})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if truth == isTrue {
+				got = append(got, fs.name)
+			}
+		}
+		if strings.Join(got, ",") != c.want {
+			t.Errorf("is_in_use %s matched %v, want %q", c.name, got, c.want)
 		}
 	}
 }

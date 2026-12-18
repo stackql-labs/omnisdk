@@ -204,11 +204,12 @@ func (p serverInput) In() string     { return aot.InPath }
 
 // A path/server binding selects the request's scope. A same-named response
 // property may contain a full URI, so comparing it to the short scope identifier
-// would discard rows returned by the correctly scoped request.
+// would discard rows returned by the correctly scoped request. A body or header
+// input is an argument to the call, not a filter the response must echo.
 func scopeInput(t Table, name string) bool {
 	for _, m := range t.Methods() {
 		for _, p := range m.Params() {
-			if p.Name() == name && p.In() == aot.InPath {
+			if p.Name() == name && (p.In() == aot.InPath || p.In() == aot.InBody || p.In() == aot.InHeader) {
 				return true
 			}
 		}
@@ -904,8 +905,8 @@ type arrival struct{ from, src, as string }
 // bindConstant places column = literal and column IN (literals). A qualified column binds its
 // table's parameter. An unqualified one binds the one table that has it; where none or several do,
 // it is query-wide, as a scope value such as region is. A column the table does not take is not
-// placed here, and becomes a filter. A placed binding on a column the row also carries is checked
-// again on the rows, since a request parameter is not always applied exactly.
+// placed here, and becomes a filter. A placed query parameter on a column the row also carries is
+// checked again on the rows, since a request parameter is not always applied exactly.
 func (r *resolver) bindConstant(p query.Predicate) (bool, error) {
 	var col query.Column
 	var values []string
