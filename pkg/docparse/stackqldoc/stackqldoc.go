@@ -218,6 +218,7 @@ type pathOp struct {
 	Servers     []server     `yaml:"servers"`
 	GraphQL     *graphQLSpec `yaml:"x-stackQL-graphQL"`
 	OperationID string       `yaml:"operationId"`
+	Description string       `yaml:"description"`
 	Parameters  []pathParam  `yaml:"parameters"`
 	// RequestBody declares the media type and schema used to validate caller-supplied fields.
 	RequestBody opRequestBody `yaml:"requestBody"`
@@ -587,6 +588,9 @@ func (d *document) Methods(name string) ([]aot.Method, error) {
 		info := methodInfo{name: mName, verb: verb, opID: d.operationID(m)}
 		if ex, err := d.resolve(name, mName, false); err == nil {
 			info.opID = ex.OperationID()
+			if declared, ok := ex.(aot.OperationDescription); ok {
+				info.description = declared.OperationDescription()
+			}
 			if declared, ok := ex.Request().(aot.ServerTransportDefaults); ok {
 				info.transport = declared.ServerTransportDefaults()
 			}
@@ -656,6 +660,7 @@ func (d *document) operationID(m method) string {
 
 type methodInfo struct {
 	name, verb, opID string
+	description      string
 	required         []string
 	environment      map[string]string
 	specs            map[string]aot.ServerVariableSpec
@@ -675,6 +680,8 @@ func (m methodInfo) ServerEnvironmentBindings() map[string]string { return maps.
 func (m methodInfo) Name() string        { return m.name }
 func (m methodInfo) SQLVerb() string     { return m.verb }
 func (m methodInfo) OperationID() string { return m.opID }
+
+func (m methodInfo) OperationDescription() string { return m.description }
 
 // build turns a resolved (server, path, operation, method) into an AOT exchange.
 func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTExchange {
@@ -825,6 +832,7 @@ func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTEx
 			pagination: d.pagination(m, op, schema, verb),
 			schema:     schema,
 		},
+		description: op.Description,
 	}
 }
 
@@ -1090,6 +1098,7 @@ type aotExchange struct {
 	sec           security
 	inputs        []string
 	opID          string
+	description   string
 	req           request
 	resp          response
 	beta          aot.Beta
@@ -1115,6 +1124,8 @@ func (e *aotExchange) Request() aot.Request   { return e.req }
 func (e *aotExchange) Response() aot.Response { return e.resp }
 func (e *aotExchange) Security() aot.Security { return e.sec }
 func (e *aotExchange) Beta() (aot.Beta, bool) { return e.beta, e.beta != nil }
+
+func (e *aotExchange) OperationDescription() string { return e.description }
 
 // Pushdown is nil-safe: an exchange with no declaration offers none, rather than a nil option set.
 func (e *aotExchange) Pushdown() (aot.Pushdown, bool) {

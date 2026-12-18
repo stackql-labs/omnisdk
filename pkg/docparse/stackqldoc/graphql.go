@@ -70,5 +70,19 @@ func selectedSchema(node *yaml.Node, components map[string]*yaml.Node, path stri
 	if items := schemaField(node, components, "items", 0); items != nil {
 		node = items
 	}
-	return newSchema(node, components)
+	row := materialise(node, components, 0)
+	if row == nil {
+		return nil
+	}
+	if row.Type() != "" && row.Type() != "object" && row.Type() != "array" {
+		// any-sdk's name for a scalar row whose selection names no property.
+		name := "column_anon"
+		for _, segment := range selection.Segments() {
+			if segment.Name() != "" {
+				name = segment.Name()
+			}
+		}
+		return scalarRowSchema{Schema: &materialised{typ: "object", props: map[string]*materialised{name: row}, names: []string{name}}, column: name}
+	}
+	return row
 }

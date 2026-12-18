@@ -272,8 +272,9 @@ func flattenSelection(values []any) []any {
 }
 
 type selectionRows struct {
-	selection jsonpath.Selection
-	strict    bool
+	selection    jsonpath.Selection
+	strict       bool
+	scalarColumn string
 }
 
 func (s selectionRows) Apply(in facade.Page) (facade.Record, error) {
@@ -284,6 +285,11 @@ func (s selectionRows) Apply(in facade.Page) (facade.Record, error) {
 	values, err := s.values(doc)
 	if err != nil {
 		return nil, err
+	}
+	if s.scalarColumn != "" {
+		for i, value := range values {
+			values[i] = map[string]any{s.scalarColumn: value}
+		}
 	}
 	return docRecord(values), nil
 }
