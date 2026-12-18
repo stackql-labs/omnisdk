@@ -592,8 +592,10 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 		decode = legacyXMLDecoder{rowPath: rowPath}
 	}
 	selection := items{steps: rowPath, strict: o.strictSelection && !strings.HasPrefix(resp.ObjectKey(), "/")}
+	var row aot.Schema
 	if declared, ok := resp.(aot.SelectedSchema); ok {
-		if scalar, ok := declared.RowSchema().(aot.ScalarRowSchema); ok {
+		row = declared.RowSchema()
+		if scalar, ok := row.(aot.ScalarRowSchema); ok {
 			selection.scalarColumn = scalar.ScalarColumn()
 		}
 	}
@@ -972,7 +974,7 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 				if o.httpObserver != nil {
 					selected = exchange.NewTransformExchange(0, selected, rowsObservation{o.httpObserver}, 1)
 				}
-				return withClient(withRetrySettings(namedRows(cachePlan.wrap(selectionRead(exchange.NewExplodeRows(selected, 1), o.selectionErrors), rowBound), req, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
+				return withClient(withRetrySettings(namedRows(cachePlan.wrap(selectionRead(exchange.NewExplodeRows(selected, 1), o.selectionErrors), rowBound), req, row, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
 			}
 		}
 		tokens := tokenDecoder(resp)
@@ -995,14 +997,14 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 			// A mutating call answers about ONE object, not a list. The document's objectKey
 			// describes where a SELECT finds its items, and applying it here explodes a reply that
 			// has no list — yielding zero rows for a call that plainly succeeded.
-			return withClient(withRetrySettings(namedRows(decoded, req, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
+			return withClient(withRetrySettings(namedRows(decoded, req, nil, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
 		}
 		listed := exchange.NewTransformExchange(0, decoded, rowSelection, 1)
 		if o.httpObserver != nil {
 			listed = exchange.NewTransformExchange(0, listed, rowsObservation{o.httpObserver}, 1)
 		}
 		rows := declaredXMLRows(exchange.NewExplodeRows(listed, 1), resp, hasProgram)
-		return withClient(withRetrySettings(namedRows(cachePlan.wrap(selectionRead(rows, o.selectionErrors), rowBound), req, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
+		return withClient(withRetrySettings(namedRows(cachePlan.wrap(selectionRead(rows, o.selectionErrors), rowBound), req, row, observationScope(o, rowBound)), retrySettings, req.Method()), o.client)
 		// INNER, not left-outer: this is a SELECT, and an empty result set is zero rows. A left-outer
 		// would emit one row of bare inputs, which reads as "one instance with no fields".
 	}, bind.NewInnerFlatten())
