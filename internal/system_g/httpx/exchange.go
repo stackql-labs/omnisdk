@@ -21,6 +21,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/retry"
 	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 	"github.com/stackql-labs/omnisdk/internal/system_g/value"
+	"github.com/stackql-labs/omnisdk/pkg/jsonpath"
 )
 
 // KeyStatus is the response record key carrying the numeric HTTP status; the body is under
@@ -144,7 +145,8 @@ func (o *op) paginate(ctx context.Context, buf facade.Buffer) error {
 // A missing terminator is a single page, as on the any-sdk path.
 func (o *op) pageNumber(ctx context.Context, buf facade.Buffer) error {
 	c := o.req.Continuation
-	token := "1"
+	// The first request names no page: the API's first page may be 0 or 1, and its echo says which.
+	token := ""
 	for page := 0; WithinPageLimit(ctx, page); page++ {
 		status, body, reqURL, err := o.do(ctx, token, "")
 		if err != nil {
@@ -545,6 +547,10 @@ func substAny(v any, bound map[string]any) string {
 // raw body into an agnostic document (mxj/XML, or anything else) and the path is read off that.
 // So JSON and XML differ only in the decoder — no encoding is welded into the continuation logic.
 func (o *op) docValue(raw []byte, path string) string {
+	selection, err := TokenSelection(path)
+	if err != nil {
+		return ""
+	}
 	// Documents write the path as JSONPath ("$.NextToken") or as a bare key; both mean the same.
 	path = strings.TrimPrefix(strings.TrimPrefix(path, "$"), ".")
 	if path == "" {
@@ -566,6 +572,12 @@ func (o *op) docValue(raw []byte, path string) string {
 		if doc, ok = rec.Doc(facade.AnonymousPayload); !ok {
 			return ""
 		}
+	}
+	if selection != nil {
+		if values := selection.Values(doc); len(values) > 0 {
+			return str(values[0])
+		}
+		return ""
 	}
 	// An XML reply is wrapped in elements naming the call (<ListXResponse><ListXResult>); the token
 	// is beneath them. A single-key object is such a wrapper and is looked through.
@@ -595,6 +607,15 @@ func (o *op) docValue(raw []byte, path string) string {
 		}
 	}
 	return ""
+}
+
+// TokenSelection parses a continuation path with a bracket selector ($[-1:].id,
+// $.links[?(@.rel=="next")].href). A path without one is nil: docValue reads it as keys.
+func TokenSelection(path string) (jsonpath.Selection, error) {
+	if !strings.Contains(path, "[") {
+		return nil, nil
+	}
+	return jsonpath.Parse(path)
 }
 
 // DocPath returns the string at a dotted path in an agnostic document tree ("" if
