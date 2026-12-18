@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +56,9 @@ func TestPageNumberPagination(t *testing.T) {
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				page := r.URL.Query().Get("page")
+				if page == "" {
+					page = "1"
+				}
 				call := calls.Add(1)
 				if page != strconv.Itoa(int(call)) || call > 3 {
 					t.Errorf("request %d has page=%q; want successive pages", call, page)
@@ -78,6 +83,161 @@ func TestPageNumberPagination(t *testing.T) {
 				t.Fatalf("rows=%d requests=%d, want %d of each", got, calls.Load(), want)
 			}
 		})
+	}
+}
+
+// Zero-based pages: the first request names no page, so page 0 is read, and paging continues from the
+// page each response echoes until it reaches the total.
+func TestPageNumberPaginationFromZero(t *testing.T) {
+	for _, tc := range []struct {
+		rows  int
+		pages string
+	}{{5, ",1,2,3"}, {2, ",1"}} {
+		t.Run(fmt.Sprintf("rows=%d", tc.rows), func(t *testing.T) {
+			var mu sync.Mutex
+			var pages []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := r.URL.Query().Get("page")
+				mu.Lock()
+				pages = append(pages, page)
+				mu.Unlock()
+				n, _ := strconv.Atoi(page) // no page is page 0
+				items := []string{}
+				for i := 2 * n; i < min(2*n+2, tc.rows); i++ {
+					items = append(items, fmt.Sprintf(`{"id":"%d"}`, i))
+				}
+				fmt.Fprintf(w, `{"items":[%s],"result_info":{"page":%d,"total_pages":%d}}`, strings.Join(items, ","), n, (tc.rows+1)/2)
+			}))
+			defer srv.Close()
+			got := countRows(t, authRegistry, "stackql_unstable_numbered.things.items", omnisdk.Args{
+				Endpoint: srv.URL, Tuning: omnisdk.Tuning{Timeout: 2 * time.Second, RetryTries: 1},
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if sent := strings.Join(pages, ","); got != tc.rows || sent != tc.pages {
+				t.Fatalf("rows=%d pages sent=%q, want %d rows over pages %q", got, sent, tc.rows, tc.pages)
+			}
+		})
+	}
+}
+
+// Token paths with a slice or a filter are JSONPath, as in godaddy's documents: the v1 marker is the
+// last domain of the previous page, until an empty page; the v3 list follows the link whose rel is next.
+func TestPaginationTokenSliceAndFilter(t *testing.T) {
+	domains := []string{"alpha.example", "bravo.example", "charlie.example", "delta.example", "echo.example"}
+	var mu sync.Mutex
+	var requests []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		start := 0
+		if marker := r.URL.Query().Get("marker"); marker != "" {
+			start = slices.Index(domains, marker) + 1
+		}
+		if token := r.URL.Query().Get("pageToken"); token != "" {
+			start, _ = strconv.Atoi(token)
+		}
+		end := min(start+2, len(domains))
+		items := []string{}
+		for _, d := range domains[start:end] {
+			items = append(items, fmt.Sprintf(`{"domain":%q}`, d))
+		}
+		page := "[" + strings.Join(items, ",") + "]"
+		if r.URL.Path == "/v1/domains" {
+			fmt.Fprint(w, page)
+			return
+		}
+		links := fmt.Sprintf(`{"rel":"self","href":"%s%s"}`, srv.URL, r.URL.RequestURI())
+		if end < len(domains) {
+			links += fmt.Sprintf(`,{"rel":"next","href":"%s/v3/domains?pageToken=%d"}`, srv.URL, end)
+		}
+		fmt.Fprintf(w, `{"items":%s,"links":[%s]}`, page, links)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "services"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "provider.yaml"), []byte("name: p\nproviderServices:\n  s:\n    service: {$ref: 'services/s.yaml'}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	doc := `openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /v1/domains:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: array, items: {type: object, properties: {domain: {type: string}}}}
+  /v3/domains:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {type: object, properties: {domain: {type: string}}}}
+components:
+  x-stackQL-resources:
+    domains:
+      config:
+        pagination:
+          requestToken: {key: marker, location: query}
+          responseToken: {key: '$[-1:].domain', location: body}
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1v1~1domains/get'}
+          response: {mediaType: application/json}
+    domains_v3:
+      config:
+        pagination:
+          requestToken: {key: '', location: request}
+          responseToken: {key: '$.links[?(@.rel=="next")].href', location: body}
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1v3~1domains/get'}
+          response: {mediaType: application/json, objectKey: '$.items'}
+    broken:
+      config:
+        pagination:
+          requestToken: {key: '', location: request}
+          responseToken: {key: '$.links[?(@.rel!="next")].href', location: body}
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1v3~1domains/get'}
+          response: {mediaType: application/json, objectKey: '$.items'}
+`
+	if err := os.WriteFile(filepath.Join(dir, "services/s.yaml"), []byte(doc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ resource, requests string }{
+		{"domains", "/v1/domains,/v1/domains?marker=bravo.example,/v1/domains?marker=delta.example,/v1/domains?marker=echo.example"},
+		{"domains_v3", "/v3/domains,/v3/domains?pageToken=2,/v3/domains?pageToken=4"},
+	} {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+		n := countRows(t, dir, "stackql_unstable_p.s."+tc.resource, omnisdk.Args{Endpoint: srv.URL})
+		mu.Lock()
+		if sent := strings.Join(requests, ","); n != len(domains) || sent != tc.requests {
+			t.Errorf("%s: rows=%d requests=%q, want %d rows from %q", tc.resource, n, sent, len(domains), tc.requests)
+		}
+		mu.Unlock()
+	}
+	// A bracketed token path that does not parse is a plan error, not a one-page read.
+	g, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("n", "stackql_unstable_p.s.broken", nil)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := omnisdk.NewGraphQuery(dir, g, omnisdk.Args{Endpoint: srv.URL}); err == nil || !strings.Contains(err.Error(), "unsupported filter") {
+		t.Fatalf("plan error = %v, want the unsupported filter", err)
 	}
 }
 

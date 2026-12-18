@@ -621,6 +621,12 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 			hreq.Continuation = httpx.Continuation{Kind: httpx.ContPaginate, TokenParam: "pageToken", NextTokenPath: "nextPageToken"}
 		}
 	} else if c, ok := continuation(resp.Pagination()); ok {
+		// A token path that cannot be read would end the list after its first page without an error.
+		for _, path := range []string{c.NextTokenPath, c.TerminatorPath} {
+			if _, err := httpx.TokenSelection(path); err != nil {
+				return nil, fmt.Errorf("docx: exchange %q pagination: %w", ex.Name(), err)
+			}
+		}
 		// Every page is fetched, and each is emitted as it arrives: a list is never cut to its first
 		// page, and never waits for its last.
 		hreq.Continuation = c

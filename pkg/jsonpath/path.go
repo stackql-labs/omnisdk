@@ -26,6 +26,9 @@ type step struct {
 	index      int
 	slice      bool
 	start, end *int
+	// filter keeps the array members whose string field equals value.
+	filter       bool
+	field, value string
 }
 
 func (s step) Name() string { return s.name }
@@ -41,8 +44,8 @@ func (s selection) Segments() []Segment {
 	return out
 }
 
-// Parse supports property paths, wildcards, array indices and half-open slices.
-// Unsupported expressions are rejected rather than interpreted as empty results.
+// Parse supports property paths, wildcards, array indices, half-open slices and string equality
+// filters ([?(@.rel=="next")]). Unsupported expressions are rejected rather than interpreted as empty results.
 func Parse(path string) (Selection, error) {
 	p := strings.TrimSpace(path)
 	if strings.HasPrefix(p, "$") {
@@ -77,7 +80,7 @@ func Parse(path string) (Selection, error) {
 			p = p[end:]
 			continue
 		}
-		end := strings.IndexByte(p, ']')
+		end := closing(p)
 		if end < 0 {
 			return nil, fmt.Errorf("jsonpath: unclosed bracket in %q", path)
 		}
@@ -100,6 +103,14 @@ func Parse(path string) (Selection, error) {
 		}
 		if part == "*" {
 			out = append(out, step{array: true, wildcard: true})
+			continue
+		}
+		if strings.HasPrefix(part, "?") {
+			s, err := filterStep(part)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, s)
 			continue
 		}
 		if a, b, ok := strings.Cut(part, ":"); ok {
@@ -128,6 +139,57 @@ func Parse(path string) (Selection, error) {
 		out = append(out, step{array: true, index: index})
 	}
 	return selection{out}, nil
+}
+
+// closing is the index of the ']' ending the bracket at p[0]; a quoted ']' does not end it.
+func closing(p string) int {
+	var quote byte
+	for i := 1; i < len(p); i++ {
+		switch c := p[i]; {
+		case quote == '"' && c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ']':
+			return i
+		}
+	}
+	return -1
+}
+
+// filterStep parses ?(@.field=="value") or ?(@.field=='value'), the only filter supported.
+func filterStep(part string) (step, error) {
+	unsupported := fmt.Errorf("jsonpath: unsupported filter %q", part)
+	expr, ok := strings.CutPrefix(part, "?(")
+	if !ok {
+		return step{}, unsupported
+	}
+	if expr, ok = strings.CutSuffix(strings.TrimSpace(expr), ")"); !ok {
+		return step{}, unsupported
+	}
+	if expr, ok = strings.CutPrefix(strings.TrimSpace(expr), "@."); !ok {
+		return step{}, unsupported
+	}
+	field, literal, ok := strings.Cut(expr, "==")
+	field, literal = strings.TrimSpace(field), strings.TrimSpace(literal)
+	if !ok || field == "" || strings.ContainsAny(field, " .[]()?@*$'\"=!<>&|") || len(literal) < 2 {
+		return step{}, unsupported
+	}
+	value := literal[1 : len(literal)-1]
+	switch {
+	case literal[0] == '"':
+		var err error
+		if value, err = strconv.Unquote(literal); err != nil {
+			return step{}, unsupported
+		}
+	case literal[0] != '\'' || literal[len(literal)-1] != '\'' || strings.Contains(value, "'"):
+		return step{}, unsupported
+	}
+	return step{array: true, filter: true, field: field, value: value}, nil
 }
 
 func (s selection) Values(doc any) []any {
@@ -160,6 +222,16 @@ func (s selection) Values(doc any) []any {
 			}
 			if step.wildcard {
 				next = append(next, items...)
+				continue
+			}
+			if step.filter {
+				for _, item := range items {
+					if m, ok := item.(map[string]any); ok {
+						if s, ok := m[step.field].(string); ok && s == step.value {
+							next = append(next, item)
+						}
+					}
+				}
 				continue
 			}
 			if step.slice {
