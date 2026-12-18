@@ -110,3 +110,117 @@ components:
 		t.Fatalf("unexpected continuation: %v", rows.Err())
 	}
 }
+
+// A SELECT input sent in the body or a header is an argument to the call, so the row comes back
+// when the response answers with another value in the same-named column. A query parameter is
+// still checked again on the rows.
+func TestRequestInputIsNotReappliedToRows(t *testing.T) {
+	for _, c := range []struct{ name, column, in string }{
+		{"body", "model", "body"},
+		{"data__", "data__model", "body"},
+		{"header", "model", "header"},
+		{"query", "model", "query"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				sent := map[string]any{"body": body["model"], "header": r.Header.Get("model"), "query": r.URL.Query().Get("model")}[c.in]
+				if sent != "jev-latest" || body["state"] != "s" {
+					t.Errorf("model %s = %v, body = %#v", c.in, sent, body)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"model":"jev-1.13.0","answers":{"is_urgent":{"noul":0.95}}}`)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "services"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			parameters, bodyModel := "", "model: {type: string}"
+			if c.in != "body" {
+				parameters, bodyModel = fmt.Sprintf("      parameters: [{name: model, in: %s, required: true, schema: {type: string}}]\n", c.in), ""
+			}
+			files := map[string]string{
+				"provider.yaml": "name: p\nproviderServices:\n  s:\n    service: {$ref: 'services/s.yaml'}\n",
+				"services/s.yaml": fmt.Sprintf(`openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /v1/systemone:
+    post:
+%s      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                state: {type: string}
+                %s
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  model: {type: string}
+                  answers: {type: object}
+components:
+  x-stackQL-resources:
+    evaluations:
+      methods:
+        evaluate:
+          operation: {$ref: '#/paths/~1v1~1systemone/post'}
+          response: {mediaType: application/json}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/evaluations/methods/evaluate'}]
+`, parameters, bodyModel),
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.evaluations")
+			if err != nil {
+				t.Fatal(err)
+			}
+			unresolved, err := query.New([]query.Join{query.NewJoin(query.NewResource("e", "p.s.evaluations"), query.Base)}, []query.Predicate{
+				query.NewEq(query.NewColumn("e", "state"), query.NewLiteral("s")),
+				query.NewEq(query.NewColumn("e", c.column), query.NewLiteral("jev-latest")),
+			}, []query.Output{query.NewOutput("model", query.NewColumn("e", "model"))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"e": table})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := plan.Open(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []any
+			for rows.Next() {
+				got = append(got, rows.Row()["model"])
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			want := []any{"jev-1.13.0"}
+			if c.in == "query" {
+				want = nil
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("models = %v, want %v", got, want)
+			}
+		})
+	}
+}

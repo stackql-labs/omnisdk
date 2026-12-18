@@ -123,7 +123,7 @@ func (f filterTransform) eval(p query.Predicate, row map[string]any) (truth, err
 		if err != nil {
 			return unknown, err
 		}
-		c, ok := compareValues(l, r)
+		c, ok := compareValues(sqliteBool(l, p.Right()), sqliteBool(r, p.Left()))
 		if !ok {
 			return unknown, nil
 		}
@@ -157,7 +157,7 @@ func (f filterTransform) eval(p query.Predicate, row map[string]any) (truth, err
 			if err != nil {
 				return unknown, err
 			}
-			c, ok := compareValues(v, w)
+			c, ok := compareValues(sqliteBool(v, x), w)
 			switch {
 			case !ok:
 				result = unknown
@@ -209,6 +209,26 @@ func (f filterTransform) eval(p query.Predicate, row map[string]any) (truth, err
 		return unknown, err
 	}
 	return unknown, fmt.Errorf("omnisdk: unsupported condition %T", p)
+}
+
+// sqliteBool reads a boolean as 1 or 0 against a numeric literal; compareValues can't, as joinKey must agree with it.
+func sqliteBool(v any, other query.Expr) any {
+	b, isBool := v.(bool)
+	lit, isLit := other.(query.Literal)
+	if !isBool || !isLit {
+		return v
+	}
+	switch lit.Value().(type) {
+	case nil, bool, string:
+		return v
+	}
+	if _, numeric := number(fmt.Sprint(lit.Value())); !numeric {
+		return v
+	}
+	if b {
+		return int64(1)
+	}
+	return int64(0)
 }
 
 func (f filterTransform) value(e query.Expr, row map[string]any) (any, error) {
