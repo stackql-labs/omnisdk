@@ -166,3 +166,18 @@ func TestHostCompletionOwnsLifecycleWait(t *testing.T) {
 		})
 	}
 }
+
+// SHOW METHODS describes each method by name: one that does not resolve reports why, not that it is
+// missing.
+func TestDescribeMethodReportsWhyAMethodDoesNotResolve(t *testing.T) {
+	registry := updateWidgetBundle(t, "      config:\n        lifecycle:\n          state_derivation: self_read_returns_data\n          interval: 1ms\n          max_attempts: 0\n")
+	if _, err := omnisdk.DescribeMethod(registry, widgets, "find"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := omnisdk.DescribeMethod(registry, widgets, "create"); err == nil || !strings.Contains(err.Error(), "widgets.create lifecycle: max_attempts must be positive") {
+		t.Errorf("create: err = %v, want the lifecycle error", err)
+	}
+	if _, err := omnisdk.DescribeMethod(registry, widgets, "missing"); err == nil || !strings.Contains(err.Error(), `declares no method "missing"`) {
+		t.Errorf("missing: err = %v", err)
+	}
+}

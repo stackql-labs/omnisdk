@@ -44,7 +44,7 @@ func (d *document) lifecycle(resource string, spec *lifecycleSpec) (*aot.Lifecyc
 	}
 	for _, declaration := range d.Components.Resources[resource].SQLVerbs["select"] {
 		key := lastSegment(declaration.Ref)
-		if !strings.Contains(strings.ToLower(key), "list") && !slices.Contains(keys, key) {
+		if !slices.Contains(strings.Split(strings.ToLower(key), "_"), "list") && !slices.Contains(keys, key) {
 			keys = append(keys, key)
 		}
 	}
@@ -65,6 +65,10 @@ func (d *document) lifecycle(resource string, spec *lifecycleSpec) (*aot.Lifecyc
 		break
 	}
 	if read == nil {
+		if spec.defaulted {
+			// A default the document never declared does not make the create unusable.
+			return nil, nil
+		}
 		return nil, fmt.Errorf("self_read_returns_data needs a get/select detail method; declare lifecycle.state_derivation: none to disable")
 	}
 	return &aot.Lifecycle{Method: read, StateDerivation: spec.StateDerivation, Bind: maps.Clone(spec.Bind), Interval: interval, MaxAttempts: spec.MaxAttempts}, nil
