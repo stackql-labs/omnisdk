@@ -461,6 +461,9 @@ type Registry interface {
 // MethodInputs exposes the SQL presentation names of required method parameters.
 type MethodInputs interface{ RequiredParams() []string }
 
+// OperationDescription exposes the document's description of the backing operation.
+type OperationDescription interface{ OperationDescription() string }
+
 // RequestDefaults carries a fallback body used only when no body is supplied.
 type RequestDefaults interface{ BaseBody() string }
 

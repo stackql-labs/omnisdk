@@ -607,11 +607,11 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 		}
 	}
 	if strings.HasPrefix(strings.TrimSpace(selectionPath), "$") {
-		selection, err := jsonpath.Parse(selectionPath)
+		path, err := jsonpath.Parse(selectionPath)
 		if err != nil {
 			return nil, err
 		}
-		rowSelection = selectionRows{selection: selection, strict: o.strictSelection}
+		rowSelection = selectionRows{selection: path, strict: o.strictSelection, scalarColumn: selection.scalarColumn}
 	}
 
 	url := retarget(req.URL(), o.baseURL)

@@ -33,6 +33,7 @@ paths:
   /json:
     post:
       operationId: createJson
+      description: Creates a JSON node.
       parameters: [{name: alt, in: query, schema: {type: string}}]
       requestBody:
         required: true
@@ -218,6 +219,26 @@ func TestMethodSchemaJSONDepthPathAndRecursiveReferences(t *testing.T) {
 		if err == nil {
 			t.Fatalf("invalid or excessive view accepted: %+v", options)
 		}
+	}
+}
+func TestDocMethodsCarryOperationDescription(t *testing.T) {
+	methods, err := omnisdk.DocMethods(schemaRegistry(t), "stackql_unstable_demo", "service", "examples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := map[string]string{}
+	for _, method := range methods {
+		data, err := json.Marshal(method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded[method.Name] = string(data)
+	}
+	if !strings.Contains(encoded["create"], `"operation_id":"createJson","description":"Creates a JSON node."`) {
+		t.Fatalf("create = %s", encoded["create"])
+	}
+	if !strings.Contains(encoded["get"], `"operation_id":"getXml"`) || strings.Contains(encoded["get"], `"description"`) {
+		t.Fatalf("get = %s", encoded["get"])
 	}
 }
 func TestMethodSchemaXMLRequestAndTransformedRows(t *testing.T) {

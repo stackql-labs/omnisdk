@@ -167,3 +167,136 @@ components:
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }
+
+func TestStarOverScalarRows(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, map[string]string{
+			"/abilities": `{"abilities":["teams","sso","advanced_permissions"]}`,
+			"/names":     `["one","two"]`,
+			"/graphql":   `{"data":{"deploymentRestart":true}}`,
+			"/teams":     `{"teams":[{"id":"t1","name":"one"}]}`,
+		}[r.URL.Path])
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "services"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"provider.yaml": "name: p\nproviderServices:\n  s:\n    service: {$ref: 'services/s.yaml'}\n",
+		"services/s.yaml": `openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /abilities:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: object, properties: {abilities: {type: array, items: {type: string}}}}
+  /names:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: array, items: {type: string}}
+  /graphql:
+    post:
+      x-stackQL-graphQL:
+        query: 'mutation { deploymentRestart }'
+        responseSelection: {jsonPath: '$.data.deploymentRestart'}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: object, properties: {data: {type: object, properties: {deploymentRestart: {type: boolean}}}}}
+  /teams:
+    get:
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: object, properties: {teams: {type: array, items: {type: object, properties: {id: {type: string}, name: {type: string}}}}}}
+components:
+  x-stackQL-resources:
+    abilities:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1abilities/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200', objectKey: $.abilities}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/abilities/methods/list'}]
+    names:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1names/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200', objectKey: '$[*]'}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/names/methods/list'}]
+    restarts:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1graphql/post'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/restarts/methods/list'}]
+    teams:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1teams/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200', objectKey: $.teams}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/teams/methods/list'}]
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		resource string
+		columns  map[string]string
+		want     []omnisdk.Row
+	}{
+		{"abilities", map[string]string{"abilities": "string"}, []omnisdk.Row{{"abilities": "teams"}, {"abilities": "sso"}, {"abilities": "advanced_permissions"}}},
+		{"names", map[string]string{"column_anon": "string"}, []omnisdk.Row{{"column_anon": "one"}, {"column_anon": "two"}}},
+		{"restarts", map[string]string{"deploymentRestart": "boolean"}, []omnisdk.Row{{"deploymentRestart": true}}},
+		{"teams", map[string]string{"id": "string", "name": "string"}, []omnisdk.Row{{"id": "t1", "name": "one"}}},
+	} {
+		t.Run(test.resource, func(t *testing.T) {
+			address := "stackql_unstable_p.s." + test.resource
+			fields, err := omnisdk.DescribeMethodFields(dir, address, "list", omnisdk.MethodSchemaOptions{ParamType: "output"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			columns := map[string]string{}
+			for _, field := range fields {
+				columns[field.Name] = field.Type
+			}
+			if !reflect.DeepEqual(columns, test.columns) {
+				t.Fatalf("described columns = %v, want %v", columns, test.columns)
+			}
+			table, err := omnisdk.DescribeTable(dir, address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, err := query.New([]query.Join{query.NewJoin(query.NewResource("r", table.Address()), query.Base)}, nil, []query.Output{query.NewOutput("", query.NewStar("r"))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"r": table})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows := drain(t, plan); !reflect.DeepEqual(rows, test.want) {
+				t.Fatalf("rows = %v, want %v", rows, test.want)
+			}
+		})
+	}
+}

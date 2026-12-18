@@ -1439,6 +1439,7 @@ type DocMethod struct {
 	Name              string                        `json:"name"`
 	SQLVerb           string                        `json:"sql_verb,omitempty"`
 	OperationID       string                        `json:"operation_id,omitempty"`
+	Description       string                        `json:"description,omitempty"`
 }
 
 // DocMethods lists a resource's methods.
@@ -1465,6 +1466,9 @@ func DocMethods(dir, provider, service, resource string, opts ...stackqldoc.Opti
 		}
 		if inputs, ok := m.(aot.MethodInputs); ok {
 			out[i].RequiredParams = inputs.RequiredParams()
+		}
+		if declared, ok := m.(aot.OperationDescription); ok {
+			out[i].Description = declared.OperationDescription()
 		}
 	}
 	return out, nil
