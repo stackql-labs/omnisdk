@@ -264,25 +264,31 @@ func canonicalName(t Table, name string) string {
 			}
 		}
 	}
-	for _, method := range t.Methods() {
-		s, ok := method.(docSignature)
-		if !ok {
-			continue
-		}
-		shape, ok := s.ex.Request().(aot.RequestShape)
-		if !ok {
-			continue
-		}
-		naming := namespace.NewNaming(shape.NativeCasing(), true)
-		for _, p := range s.ex.Request().Parameters() {
-			wire := p.Name()
-			if name == wire || (shape.NativeCasing() != "" && name == naming.Surface(wire)) {
-				return p.Name()
+	// A request parameter of any method outranks a response column, whatever the select order.
+	for _, columns := range []bool{false, true} {
+		for _, method := range t.Methods() {
+			s, ok := method.(docSignature)
+			if !ok {
+				continue
 			}
-		}
-		if shape.SnakeCaseAliases() && s.row() != nil {
-			if _, ok := s.row().Property(name); ok {
-				return s.responseName(name)
+			shape, ok := s.ex.Request().(aot.RequestShape)
+			if !ok {
+				continue
+			}
+			if columns {
+				if shape.SnakeCaseAliases() && s.row() != nil {
+					if _, ok := s.row().Property(name); ok {
+						return s.responseName(name)
+					}
+				}
+				continue
+			}
+			naming := namespace.NewNaming(shape.NativeCasing(), true)
+			for _, p := range s.ex.Request().Parameters() {
+				wire := p.Name()
+				if name == wire || (shape.NativeCasing() != "" && name == naming.Surface(wire)) {
+					return p.Name()
+				}
 			}
 		}
 	}
