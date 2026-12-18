@@ -26,8 +26,8 @@ var endCap = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 var pluralCap = regexp.MustCompile(`[A-Z]{2,}s$`)
 
 func snake(s string) string {
-	if strings.Contains(s, "-") {
-		parts := strings.Split(s, "-")
+	if strings.ContainsAny(s, "-.") {
+		parts := strings.Split(strings.ReplaceAll(s, ".", "-"), "-")
 		for i := range parts {
 			parts[i] = snake(parts[i])
 		}

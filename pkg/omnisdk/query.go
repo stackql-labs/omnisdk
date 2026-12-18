@@ -264,8 +264,9 @@ func canonicalName(t Table, name string) string {
 			}
 		}
 	}
-	// A request parameter of any method outranks a response column, whatever the select order.
-	for _, columns := range []bool{false, true} {
+	// Exact parameter names, then parameter aliases, then response columns, each across every
+	// method, so neither select nor declaration order picks the match.
+	for pass := range 3 {
 		for _, method := range t.Methods() {
 			s, ok := method.(docSignature)
 			if !ok {
@@ -275,7 +276,7 @@ func canonicalName(t Table, name string) string {
 			if !ok {
 				continue
 			}
-			if columns {
+			if pass == 2 {
 				if shape.SnakeCaseAliases() && s.row() != nil {
 					if _, ok := s.row().Property(name); ok {
 						return s.responseName(name)
@@ -286,7 +287,7 @@ func canonicalName(t Table, name string) string {
 			naming := namespace.NewNaming(shape.NativeCasing(), true)
 			for _, p := range s.ex.Request().Parameters() {
 				wire := p.Name()
-				if name == wire || (shape.NativeCasing() != "" && name == naming.Surface(wire)) {
+				if name == wire || (pass == 1 && shape.NativeCasing() != "" && name == naming.Surface(wire)) {
 					return p.Name()
 				}
 			}

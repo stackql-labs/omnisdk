@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
@@ -324,6 +325,101 @@ components:
 			}
 			if fmt.Sprint(sent) != "[/v1/agents?groupId=decent_dropsy]" || fmt.Sprint(got) != "[a1]" {
 				t.Fatalf("sent = %v, ids = %v", sent, got)
+			}
+		})
+	}
+}
+
+// A dotted query parameter answers to its snake_case alias; an exact declared name still wins.
+func TestDottedQueryParameterAlias(t *testing.T) {
+	for _, c := range []struct {
+		declared      []string
+		column, query string
+	}{
+		{[]string{"date.from"}, "date_from", "date.from=2026-01-01"},
+		{[]string{"date.from"}, "date.from", "date.from=2026-01-01"},
+		{[]string{"creationDatetime.from"}, "creation_datetime_from", "creationDatetime.from=2026-01-01"},
+		{[]string{"date.from", "date_from"}, "date_from", "date_from=2026-01-01"},
+		{[]string{"date.from", "date_from"}, "date.from", "date.from=2026-01-01"},
+	} {
+		t.Run(strings.Join(c.declared, "+")+"/"+c.column, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent = append(sent, r.URL.RawQuery)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `[{"bill_id":"b1"}]`)
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "services"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			var parameters []string
+			for _, name := range c.declared {
+				parameters = append(parameters, fmt.Sprintf("{name: %s, in: query, schema: {type: string}}", name))
+			}
+			files := map[string]string{
+				"provider.yaml": "name: p\nproviderServices:\n  s:\n    service: {$ref: 'services/s.yaml'}\nconfig: {snake_case_aliases: true}\n",
+				"services/s.yaml": fmt.Sprintf(`openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /me/bill:
+    get:
+      parameters: [%s]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: array, items: {type: object, properties: {bill_id: {type: string}}}}
+components:
+  x-stackQL-resources:
+    bills:
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1me~1bill/get'}
+          request: {nativeCasing: camel}
+          response: {mediaType: application/json}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/bills/methods/list'}]
+`, strings.Join(parameters, ", ")),
+			}
+			for name, body := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.bills")
+			if err != nil {
+				t.Fatal(err)
+			}
+			unresolved, err := query.New([]query.Join{query.NewJoin(query.NewResource("b", "p.s.bills"), query.Base)}, []query.Predicate{
+				query.NewEq(query.NewColumn("b", c.column), query.NewLiteral("2026-01-01")),
+			}, []query.Output{query.NewOutput("bill_id", query.NewColumn("b", "bill_id"))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"b": table})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := plan.Open(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var got []any
+			for rows.Next() {
+				got = append(got, rows.Row()["bill_id"])
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(sent) != "["+c.query+"]" || fmt.Sprint(got) != "[b1]" {
+				t.Fatalf("sent = %v, bills = %v", sent, got)
 			}
 		})
 	}
