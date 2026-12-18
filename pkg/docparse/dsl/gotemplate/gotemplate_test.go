@@ -34,6 +34,29 @@ func TestXMLTemplateScalarConversions(t *testing.T) {
 	}
 }
 
+// A failed match is how a response transform fails its statement; an empty capture is a match.
+func TestRegexpFirstMatchFailsWithoutAMatch(t *testing.T) {
+	for _, scenario := range []struct {
+		program, input, want, wantErr string
+	}{
+		{`{{getRegexpFirstMatch . "id=(\\w+)"}}`, `"id=abc"`, "abc", ""},
+		{`{{getRegexpFirstMatch . "^id=(x?)$"}}`, `"id="`, "", ""},
+		{`{{getRegexpFirstMatch . "^(no_graphql_errors)$"}}`, `"graphql error: Project name is not available"`, "",
+			`no match found for pattern "^(no_graphql_errors)$" in input "graphql error: Project name is not available"`},
+	} {
+		out, err := registry(t).Eval(gotemplate.TypeJSON3, dsl.Context{}, scenario.program, []byte(scenario.input))
+		if scenario.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), scenario.wantErr) {
+				t.Errorf("%s: err = %v, want %s", scenario.program, err, scenario.wantErr)
+			}
+			continue
+		}
+		if err != nil || string(out) != scenario.want {
+			t.Errorf("%s = %q, %v; want %q", scenario.program, out, err, scenario.want)
+		}
+	}
+}
+
 // The one that matters: take the program the DOCUMENT ships for DescribeInstances, run it over
 // EC2-shaped XML, and get the document's own JSON shape out. Nothing here is a fixture program —
 // it is read straight from ec2.yaml.
