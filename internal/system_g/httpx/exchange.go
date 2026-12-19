@@ -444,7 +444,17 @@ func RedactQuery(rawURL string, names []string) string {
 	return u.String()
 }
 
-// sendOnce performs exactly one request and returns the status, body, and response header.
+// redactURLError redacts the query credentials in the URL a transport error names.
+func redactURLError(err error, query []string) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		failed.URL = RedactQuery(failed.URL, query)
+	}
+	return err
+}
+
+// sendOnce performs exactly one request and returns the status, body, and response header. Its
+// errors name the URL with the query credentials redacted.
 func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http.Header, error) {
 	client := checkRedirects(ctx, ClientFrom(ctx, o.client))
 	ctx, cancel := requestContext(ctx, client)
@@ -468,12 +478,13 @@ func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http
 			}
 		}
 	}
+	_, query := CredentialNames(o.reqT...)
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, refusedDestination(err)
+		return 0, nil, nil, redactURLError(refusedDestination(err), query)
 	}
 	defer resp.Body.Close()
-	payload, err := readBody(ctx, resp, URL(rec))
+	payload, err := readBody(ctx, resp, RedactQuery(URL(rec), query))
 	if err != nil {
 		return 0, nil, resp.Header, err
 	}
