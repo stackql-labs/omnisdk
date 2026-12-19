@@ -213,11 +213,22 @@ type AuthDefaults struct {
 	ApplicationSecretEnvVar string
 	ConsumerKeyEnvVar       string
 	TimeURL                 string
+
+	// Alternatives are further methods, in order; the first whose credentials are complete is used.
+	// Selection "exclusive" makes more than one complete method an error.
+	Alternatives []AuthDefaults
+	Selection    string
 }
 
 // AuthConfigured is implemented by a Provider whose document states AuthDefaults.
 type AuthConfigured interface {
 	AuthDefaults() AuthDefaults
+}
+
+// AuthAlternative is implemented by a Provider whose AuthDefaults list Alternatives: the provider
+// with the i-th of them as its auth, so its Security and AuthDefaults describe that method.
+type AuthAlternative interface {
+	WithAuthAlternative(i int) Provider
 }
 
 // Security is the declared authentication for a call.

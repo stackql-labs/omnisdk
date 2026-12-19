@@ -18,16 +18,12 @@ import (
 )
 
 func ovhMethod(cfg AuthStruct) (Method, error) {
-	keys := []struct{ name, literal, env string }{
-		{"application_key", cfg.ApplicationKey, cfg.ApplicationKeyEnvVar},
-		{"application_secret", cfg.ApplicationSecret, cfg.ApplicationSecretEnvVar},
-		{"consumer_key", cfg.ConsumerKey, cfg.ConsumerKeyEnvVar},
-	}
+	keys := inputs(cfg)
 	values := make([]string, len(keys))
 	var missing []string
 	for i, k := range keys {
-		if values[i] = secret.Optional(secret.Literal(k.literal), secret.Env(k.env)); values[i] == "" {
-			missing = append(missing, def(k.env, k.name))
+		if values[i] = secret.Optional(k.src...); values[i] == "" {
+			missing = append(missing, k.name)
 		}
 	}
 	if len(missing) > 0 {

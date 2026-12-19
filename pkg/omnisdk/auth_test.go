@@ -802,3 +802,99 @@ func TestExplicitAzureRequestCredentialBypassesDefaultTokenAcquisition(t *testin
 		})
 	}
 }
+
+// A document lists auth alternatives: the first method whose credentials are all set is used, a
+// half-set method is an error, and a caller's credential replaces the declaration.
+func TestDocumentAuthAlternatives(t *testing.T) {
+	const (
+		id, secret, token, user, pass = "TEST_ALTS_CLIENT_ID", "TEST_ALTS_CLIENT_SECRET", "TEST_ALTS_TOKEN", "TEST_ALTS_USER", "TEST_ALTS_PASS"
+	)
+	for _, tc := range []struct {
+		name, provider string
+		env            map[string]string
+		auth           *omnisdk.Auth
+		want, err      string // the API call's Authorization, or the error
+		token          bool   // whether the OAuth token request is made
+	}{
+		{name: "only the alternative's variables", provider: "alts", env: map[string]string{token: "alt-token"}, want: "Bearer alt-token"},
+		{name: "only the second alternative's variables", provider: "alts", env: map[string]string{user: "alt-user", pass: "alt-pass"}, want: "Basic YWx0LXVzZXI6YWx0LXBhc3M="},
+		{name: "primary complete", provider: "alts", env: map[string]string{id: "alt-id", secret: "alt-secret", token: "alt-token"}, want: "Bearer tok-oauth", token: true},
+		{name: "partial primary", provider: "alts", env: map[string]string{id: "alt-id", token: "alt-token"}, err: "alts oauth2 credentials are incomplete: TEST_ALTS_CLIENT_SECRET not set"},
+		{name: "partial alternative", provider: "alts", env: map[string]string{token: "alt-token", pass: "alt-pass"}, err: "alts basic credentials are incomplete: TEST_ALTS_USER not set"},
+		{name: "two complete, first wins", provider: "alts", env: map[string]string{token: "alt-token", user: "alt-user", pass: "alt-pass"}, want: "Bearer alt-token"},
+		{name: "two complete, exclusive", provider: "altsx", env: map[string]string{token: "alt-token", user: "alt-user", pass: "alt-pass"}, err: "altsx takes one auth method, but credentials for bearer, basic are all set"},
+		{name: "nothing set", provider: "alts", err: "alts has no complete credentials; looked for oauth2 (TEST_ALTS_CLIENT_ID, TEST_ALTS_CLIENT_SECRET); bearer (TEST_ALTS_TOKEN); basic (TEST_ALTS_USER, TEST_ALTS_PASS); ovh_signing_v1 (TEST_ALTS_OVH_AK, TEST_ALTS_OVH_AS, TEST_ALTS_OVH_CK)"},
+		{name: "no alternatives, unchanged", provider: "oauthp", err: "oauthp oauth2 credentials cannot be used: secret: oauthp client id not provided"},
+		{name: "caller credential", provider: "alts", env: map[string]string{id: "alt-id"}, auth: &omnisdk.Auth{Type: "bearer", Credentials: "caller-token"}, want: "Bearer caller-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, v := range []string{id, secret, token, user, pass, "TEST_ALTS_OVH_AK", "TEST_ALTS_OVH_AS", "TEST_ALTS_OVH_CK", "TEST_OAUTHP_ID", "TEST_OAUTHP_SECRET"} {
+				t.Setenv(v, tc.env[v])
+			}
+			rc := newRecorder()
+			srv := httptest.NewServer(http.HandlerFunc(rc.handler))
+			defer srv.Close()
+			args := omnisdk.Args{Endpoint: srv.URL}
+			if tc.auth != nil {
+				args.AuthByProvider = map[string]*omnisdk.Auth{tc.provider: tc.auth}
+			}
+			g, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("n", "stackql_unstable_"+tc.provider+".things.items", nil)}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl, err := omnisdk.NewGraphQuery(authRegistry, g, args)
+			if err == nil {
+				var rows omnisdk.Rows
+				if rows, err = pl.Open(context.Background()); err == nil {
+					for rows.Next() {
+					}
+					err = rows.Err()
+					rows.Close()
+				}
+			}
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("err = %v, want %q", err, tc.err)
+				}
+				for _, v := range tc.env {
+					if strings.Contains(err.Error(), v) {
+						t.Errorf("error %q shows a credential value", err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := rc.reqs[tc.provider].Header.Get("Authorization"); got != tc.want {
+				t.Errorf("Authorization = %q, want %q", got, tc.want)
+			}
+			if _, requested := rc.form["/oauth/token"]; requested != tc.token {
+				t.Errorf("token requested = %v, want %v", requested, tc.token)
+			}
+		})
+	}
+}
+
+// DocAuth names the method a document selects, never a value.
+func TestDocAuthReportsTheSelectedMethod(t *testing.T) {
+	for _, v := range []string{"TEST_ALTS_CLIENT_ID", "TEST_ALTS_CLIENT_SECRET", "TEST_ALTS_USER", "TEST_ALTS_PASS", "TEST_ALTS_OVH_AK"} {
+		t.Setenv(v, "")
+	}
+	t.Setenv("TEST_ALTS_TOKEN", "alt-token")
+	t.Setenv("TEST_ALTS_OVH_AS", "")
+	t.Setenv("TEST_ALTS_OVH_CK", "")
+	for provider, want := range map[string]string{"alts": "bearer", "oauthp": "oauth2"} {
+		if got, err := omnisdk.DocAuth(authRegistry, provider); err != nil || got != want {
+			t.Errorf("DocAuth(%s) = %q, %v, want %q", provider, got, err, want)
+		}
+	}
+	// The document's own variable names reach an OCI or OVH alternative, as they reach its primary.
+	t.Setenv("TEST_ALTS_TOKEN", "")
+	t.Setenv("TEST_ALTS_OVH_AK", "alt-ak")
+	t.Setenv("TEST_ALTS_OVH_AS", "alt-as")
+	t.Setenv("TEST_ALTS_OVH_CK", "alt-ck")
+	if got, err := omnisdk.DocAuth(authRegistry, "alts"); err != nil || got != "ovh_signing_v1" {
+		t.Errorf("DocAuth(alts) = %q, %v, want ovh_signing_v1", got, err)
+	}
+}

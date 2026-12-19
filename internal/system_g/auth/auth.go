@@ -302,8 +302,8 @@ func (t queryT) CredentialNames() ([]string, []string) { return nil, []string{t.
 // basicCredential is the base64 user:password pair: from a username and password where both
 // resolve, else the credential blob, which stackql's convention holds already encoded.
 func basicCredential(cfg AuthStruct) (string, error) {
-	user := secret.Optional(secret.Literal(cfg.Username), secret.Env(cfg.UsernameEnvVar))
-	pass := secret.Optional(secret.Literal(cfg.Password), secret.Env(cfg.PasswordEnvVar))
+	user := secret.Optional(literalOrEnv("username", cfg.Username, cfg.UsernameEnvVar).src...)
+	pass := secret.Optional(literalOrEnv("password", cfg.Password, cfg.PasswordEnvVar).src...)
 	if user != "" && pass != "" {
 		return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass)), nil
 	}
@@ -316,12 +316,65 @@ func basicCredential(cfg AuthStruct) (string, error) {
 
 // cred resolves the credential blob (token / api key / SA JSON): inline value → env var → file.
 func cred(cfg AuthStruct) (string, error) {
-	v, err := secret.Require("auth credential",
-		secret.Literal(cfg.Credentials), secret.Env(cfg.CredentialsEnvVar), secret.File(cfg.CredentialsFilePath)).Resolve()
+	v, err := secret.Require("auth credential", credInput(cfg).src...).Resolve()
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(v), nil
+}
+
+// input is a credential a kind requires: its name in messages (the variable looked for, else the
+// key) and where its value is found.
+type input struct {
+	name string
+	src  []secret.Source
+}
+
+func literalOrEnv(key, literal, variable string) input {
+	return input{def(variable, key), []secret.Source{secret.Literal(literal), secret.Env(variable)}}
+}
+
+func credInput(cfg AuthStruct) input {
+	return input{def(cfg.CredentialsEnvVar, "credentials"),
+		[]secret.Source{secret.Literal(cfg.Credentials), secret.Env(cfg.CredentialsEnvVar), secret.File(cfg.CredentialsFilePath)}}
+}
+
+// inputs are the credentials cfg's kind requires. A kind resolved from an ambient chain (a cloud's
+// default credentials, an OCI config file) requires none.
+func inputs(cfg AuthStruct) []input {
+	switch Kind(cfg.Type) {
+	case KindBearer, KindAPIKey, KindCustom:
+		return []input{credInput(cfg)}
+	case KindBasic:
+		if cfg.Username == "" && cfg.UsernameEnvVar == "" && cfg.Password == "" && cfg.PasswordEnvVar == "" {
+			return []input{credInput(cfg)}
+		}
+		return []input{literalOrEnv("username", cfg.Username, cfg.UsernameEnvVar), literalOrEnv("password", cfg.Password, cfg.PasswordEnvVar)}
+	case KindClientCredentials, "oauth2":
+		return []input{literalOrEnv("client_id", cfg.ClientID, cfg.ClientIDEnvVar), literalOrEnv("client_secret", cfg.ClientSecret, cfg.ClientSecretEnvVar)}
+	case KindOVH:
+		return []input{
+			literalOrEnv("application_key", cfg.ApplicationKey, cfg.ApplicationKeyEnvVar),
+			literalOrEnv("application_secret", cfg.ApplicationSecret, cfg.ApplicationSecretEnvVar),
+			literalOrEnv("consumer_key", cfg.ConsumerKey, cfg.ConsumerKeyEnvVar),
+		}
+	case KindOCI:
+		return ociInputs(cfg)
+	}
+	return nil
+}
+
+// Inputs names the credentials cfg's kind requires that resolve, and those that do not, never their
+// values. A kind resolved from an ambient chain reports neither.
+func Inputs(cfg AuthStruct) (found, missing []string) {
+	for _, in := range inputs(cfg) {
+		if secret.Optional(in.src...) != "" {
+			found = append(found, in.name)
+		} else {
+			missing = append(missing, in.name)
+		}
+	}
+	return found, missing
 }
 
 func tokenRequest(cfg AuthStruct) (TokenRequest, error) {
@@ -335,8 +388,8 @@ func tokenRequest(cfg AuthStruct) (TokenRequest, error) {
 		return tr, nil
 	}
 	// client_credentials: id + secret inline → env (secrets, optional here — validated when wired).
-	tr.ClientID = secret.Optional(secret.Literal(cfg.ClientID), secret.Env(cfg.ClientIDEnvVar))
-	tr.ClientSecret = secret.Optional(secret.Literal(cfg.ClientSecret), secret.Env(cfg.ClientSecretEnvVar))
+	tr.ClientID = secret.Optional(literalOrEnv("client_id", cfg.ClientID, cfg.ClientIDEnvVar).src...)
+	tr.ClientSecret = secret.Optional(literalOrEnv("client_secret", cfg.ClientSecret, cfg.ClientSecretEnvVar).src...)
 	return tr, nil
 }
 
