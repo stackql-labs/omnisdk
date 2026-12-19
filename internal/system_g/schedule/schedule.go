@@ -100,6 +100,16 @@ func runOne(ctx context.Context, n Node, lim facade.Limiter) error {
 		}
 		defer tok.Release()
 	}
+	return runNode(ctx, n)
+}
+
+// runNode runs n, turning a panic into its error so it takes the first-error path, not the process.
+func runNode(ctx context.Context, n Node) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("schedule: node %q panicked: %v", n.Name(), r)
+		}
+	}()
 	return n.Run(ctx)
 }
 
