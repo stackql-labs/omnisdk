@@ -67,10 +67,22 @@ func WithAuthorizedExchange(ctx context.Context) context.Context {
 // CheckTransport refuses unclassified low-level effects in protected sessions. Native exchanges
 // require their own explicit transport permission rather than inheriting configured credentials.
 func CheckTransport(ctx context.Context, resource, action string) error {
+	if count, ok := ctx.Value(requestCountKey{}).(func() error); ok {
+		if err := count(); err != nil {
+			return err
+		}
+	}
 	if allowed, _ := ctx.Value(authorizedKey{}).(bool); allowed {
 		return ctx.Err()
 	}
 	return CheckAccess(ctx, resource, action)
+}
+
+type requestCountKey struct{}
+
+// WithRequestCount has CheckTransport call count once per request attempt under ctx; its error refuses the request.
+func WithRequestCount(ctx context.Context, count func() error) context.Context {
+	return context.WithValue(ctx, requestCountKey{}, count)
 }
 
 // AuthenticationEvidence is transport-supplied evidence, not a claimed username.

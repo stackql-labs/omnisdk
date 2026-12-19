@@ -7,6 +7,7 @@ import (
 	"maps"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/buffer"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
@@ -15,9 +16,14 @@ import (
 
 // RecursiveOptions bounds one evaluation. MaxRows counts candidate rows,
 // including duplicates. MaxIterations counts evaluations of the recursive term.
+// MaxRequests counts the anchor's and steps' request attempts, retries and
+// pages included, but not the main query's. MaxDuration bounds the recursion's
+// wall time. Zero means no request or duration limit.
 type RecursiveOptions struct {
-	MaxIterations int `json:"max_iterations" yaml:"max_iterations"`
-	MaxRows       int `json:"max_rows" yaml:"max_rows"`
+	MaxIterations int           `json:"max_iterations" yaml:"max_iterations"`
+	MaxRows       int           `json:"max_rows" yaml:"max_rows"`
+	MaxRequests   int           `json:"max_requests,omitempty" yaml:"max_requests,omitempty"`
+	MaxDuration   time.Duration `json:"max_duration,omitempty" yaml:"max_duration,omitempty"`
 	// PerRow lets Omni partition each frontier into independent single-row
 	// inputs. Enable only when the term distributes over UNION ALL partitions.
 	PerRow      bool `json:"per_row,omitempty" yaml:"per_row,omitempty"`
@@ -53,14 +59,17 @@ type RecursivePlan interface {
 // projected columns. Pass nil for UNION ALL.
 func NewRecursivePlan(seed Plan, step func(context.Context, []Row) (Plan, error), options RecursiveOptions,
 	distinctKey func(Row) (string, error)) (RecursivePlan, error) {
-	if seed == nil || step == nil || options.MaxIterations <= 0 || options.MaxRows <= 0 || options.Parallelism < 0 {
-		return nil, errors.New("omnisdk: recursive plan requires a seed, a step, positive iteration and row limits, and nonnegative parallelism")
+	if seed == nil || step == nil || options.MaxIterations <= 0 || options.MaxRows <= 0 || options.Parallelism < 0 ||
+		options.MaxRequests < 0 || options.MaxDuration < 0 {
+		return nil, errors.New("omnisdk: recursive plan requires a seed, a step, positive iteration and row limits, " +
+			"and nonnegative parallelism, request and duration limits")
 	}
 	if options.Parallelism == 0 {
 		options.Parallelism = 16
 	}
 	return &recursivePlan{seed: seed, step: step, options: recursive.Options{
 		MaxIterations: options.MaxIterations, MaxRows: options.MaxRows,
+		MaxRequests: options.MaxRequests, MaxDuration: options.MaxDuration,
 		PerRow: options.PerRow, Parallelism: options.Parallelism, DistinctKey: distinctKey,
 	}}, nil
 }
