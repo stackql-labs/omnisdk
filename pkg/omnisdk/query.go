@@ -1,6 +1,7 @@
 package omnisdk
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -504,6 +505,18 @@ func ResolveIn(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect) (Re
 			rest = append(rest, p)
 		}
 	}
+	// An OR goes after every constant, so it never takes an input one of them supplies.
+	var unbranched []query.Predicate
+	for _, p := range rest {
+		placed, err := r.bindBranches(p)
+		if err != nil {
+			return nil, err
+		}
+		if !placed {
+			unbranched = append(unbranched, p)
+		}
+	}
+	rest = unbranched
 	var unbound []query.Predicate
 	for _, p := range rest {
 		placed, err := r.bindJoin(p)
@@ -903,6 +916,8 @@ type resolver struct {
 	onTarget string
 	// tuples are a multi-row INSERT's rows.
 	tuples []map[string]any
+	// branches are the values a placed OR sends each table: one request per tuple.
+	branches map[string][]map[string]any
 	// funcs are the table functions in FROM, by alias: each runs once per row before it.
 	funcs map[string]query.Call
 }
@@ -1009,6 +1024,194 @@ func (r *resolver) bindConstant(p query.Predicate) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// bindBranches places an OR whose every branch fixes the same parameters of one table by equality:
+// the table runs once per distinct set of values, never their cross product. Each branch is checked
+// on the rows against the values their request was sent with, so a row two branches match appears
+// once. An OR that does not fit stays a filter.
+func (r *resolver) bindBranches(p query.Predicate) (bool, error) {
+	or, isOr := p.(query.Or)
+	if !isOr || r.mutating != "" {
+		return false, nil
+	}
+	type branch struct {
+		tuple  map[string]any
+		checks []query.Predicate
+	}
+	var branches []branch
+	var alias string
+	var keys []string
+	body := map[string]bool{}
+	for _, b := range branchesOf(or) {
+		next := branch{tuple: map[string]any{}}
+		for _, c := range conjunctsOf(b) {
+			col, lit, err := r.equality(c)
+			if err != nil {
+				return false, err
+			}
+			at, name := r.branchInput(col)
+			if name == "" {
+				next.checks = append(next.checks, c)
+				continue
+			}
+			if (alias != "" && at != alias) || lit.Value() == nil {
+				return false, nil
+			}
+			alias = at
+			if v, dup := next.tuple[name]; dup && fmt.Sprint(v) != fmt.Sprint(lit.Value()) {
+				return false, nil
+			}
+			next.tuple[name] = lit.Value()
+			body[name] = body[name] || strings.HasPrefix(col.Name(), "data__")
+			// As with a single constant, a parameter the row also carries is checked on it too.
+			if hasColumn(r.tables[at], name) && !scopeInput(r.tables[at], name) {
+				next.checks = append(next.checks, c)
+			}
+		}
+		names := slices.Sorted(maps.Keys(next.tuple))
+		if len(names) == 0 || (keys != nil && !slices.Equal(names, keys)) {
+			return false, nil
+		}
+		keys = names
+		branches = append(branches, next)
+	}
+	_, left := r.outer[alias]
+	if left || len(r.fanout[alias]) > 0 || len(r.branches[alias]) > 0 {
+		return false, nil
+	}
+	known := r.known(alias)
+	for _, k := range keys {
+		if known[k] {
+			return false, nil
+		}
+	}
+	var tuples []map[string]any
+	var either []query.Predicate
+	sent := map[string]bool{}
+	for _, b := range branches {
+		var all []query.Predicate
+		var id []string
+		for _, k := range keys {
+			// The values exchange leaves the request's own values on the row under these names.
+			all = append(all, query.NewEq(query.NewColumn(alias, k), query.NewLiteral(b.tuple[k])))
+			id = append(id, fmt.Sprint(b.tuple[k]))
+		}
+		for _, c := range b.checks {
+			q, err := r.rewrite(c)
+			if err != nil {
+				return false, fmt.Errorf("omnisdk: %s: %w", describe(c), err)
+			}
+			all = append(all, q)
+		}
+		either = append(either, allOf(all))
+		if key, _ := json.Marshal(id); !sent[string(key)] {
+			sent[string(key)] = true
+			tuples = append(tuples, b.tuple)
+		}
+	}
+	if r.branches == nil {
+		r.branches = map[string][]map[string]any{}
+	}
+	r.branches[alias] = tuples
+	for name, inBody := range body {
+		if inBody {
+			if r.readBodies[alias] == nil {
+				r.readBodies[alias] = map[string]any{}
+			}
+			r.readBodies[alias][name] = nil
+		}
+	}
+	r.filters = append(r.filters, query.NewOr(either...))
+	return true, nil
+}
+
+// equality is the column and literal of column = literal, after evaluating constant calls.
+func (r *resolver) equality(p query.Predicate) (query.Column, query.Literal, error) {
+	c, ok := p.(query.Compare)
+	if !ok || c.Op() != query.Eq {
+		return nil, nil, nil
+	}
+	left, err := r.constant(c.Left())
+	if err != nil {
+		return nil, nil, err
+	}
+	right, err := r.constant(c.Right())
+	if err != nil {
+		return nil, nil, err
+	}
+	col, lit, _ := columnAndLiteral(query.NewCompare(query.Eq, left, right))
+	return col, lit, nil
+}
+
+// branchInput is the table and parameter an equality on col fixes; empty where it fixes none.
+func (r *resolver) branchInput(col query.Column) (string, string) {
+	if col == nil {
+		return "", ""
+	}
+	alias := col.Qualifier()
+	if alias == "" {
+		owners := r.owners(col.Name())
+		if len(owners) != 1 {
+			return "", ""
+		}
+		alias = owners[0]
+	}
+	t, ok := r.tables[alias]
+	if !ok {
+		return "", ""
+	}
+	name := canonicalName(t, col.Name())
+	if !accepts(t, name) {
+		return "", ""
+	}
+	return alias, name
+}
+
+// branchesOf flattens nested ORs into their branches.
+func branchesOf(p query.Predicate) []query.Predicate {
+	or, ok := p.(query.Or)
+	if !ok {
+		return []query.Predicate{p}
+	}
+	var out []query.Predicate
+	for _, q := range or.Any() {
+		out = append(out, branchesOf(q)...)
+	}
+	return out
+}
+
+// conjunctsOf undoes the AND a caller spells as NOT (NOT a OR NOT b).
+func conjunctsOf(p query.Predicate) []query.Predicate {
+	n, ok := p.(query.Not)
+	if !ok {
+		return []query.Predicate{p}
+	}
+	or, ok := n.Negated().(query.Or)
+	if !ok {
+		return []query.Predicate{p}
+	}
+	var out []query.Predicate
+	for _, q := range or.Any() {
+		inner, ok := q.(query.Not)
+		if !ok {
+			return []query.Predicate{p}
+		}
+		out = append(out, conjunctsOf(inner.Negated())...)
+	}
+	return out
+}
+
+// allOf is the AND of ps, spelled as NOT (NOT a OR NOT b).
+func allOf(ps []query.Predicate) query.Predicate {
+	if len(ps) == 1 {
+		return ps[0]
+	}
+	negated := make([]query.Predicate, 0, len(ps))
+	for _, p := range ps {
+		negated = append(negated, query.NewNot(p))
+	}
+	return query.NewNot(query.NewOr(negated...))
 }
 
 // constant evaluates only expressions without row references. Expressions
@@ -1448,6 +1651,8 @@ func (r *resolver) build(sel []query.Output) (Resolution, error) {
 		}
 		if alias == r.mutating && len(r.tuples) > 0 {
 			n = NewTupleNode(n, r.tuples)
+		} else if tuples := r.branches[alias]; len(tuples) > 0 {
+			n = NewTupleNode(n, tuples)
 		}
 		nodes = append(nodes, n)
 		cols := byAlias[alias]
@@ -1577,6 +1782,11 @@ func (r *resolver) known(alias string) map[string]bool {
 	}
 	for name := range r.fanout[alias] {
 		k[name] = true
+	}
+	if tuples := r.branches[alias]; len(tuples) > 0 {
+		for name := range tuples[0] {
+			k[name] = true
+		}
 	}
 	return k
 }

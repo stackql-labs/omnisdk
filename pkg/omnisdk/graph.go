@@ -655,6 +655,7 @@ func NewGraphQuery(dir string, g Graph, args Args) (Plan, error) {
 			if _, isBody := n.Body()[k]; !isBody {
 				bound[n.Alias()] = append(bound[n.Alias()], k)
 			}
+			inbox[n.Alias()] = append(inbox[n.Alias()], hidden(n.Alias(), k))
 		}
 		for k := range n.Fanout() {
 			if contains(bound[n.Alias()], k) || contains(provided[n.Alias()], k) {
@@ -846,6 +847,8 @@ func NewGraphQuery(dir string, g Graph, args Args) (Plan, error) {
 			for _, k := range tupleKeys(n) {
 				arrivals[k] = "<bound>"
 				betas = append(betas, plan.NewBetaEdge(name+"_values", name, hidden(alias, k), k))
+				// Also privately, so a condition on the row can read the value this request was sent.
+				betas = append(betas, plan.NewBetaEdge(name+"_values", name, hidden(alias, k), hidden(alias, k)))
 			}
 			specs = append(specs, tupleSpec(name+"_values", alias, tuples))
 		}

@@ -203,7 +203,8 @@ type Test interface {
 	Cond() Expr
 }
 
-// Or holds when any of its predicates holds. It never binds.
+// Or holds when any of its predicates holds. It binds only where every branch fixes the same
+// parameters of one table by equality: the table then runs once per distinct set of values.
 type Or interface {
 	Predicate
 	Any() []Predicate
