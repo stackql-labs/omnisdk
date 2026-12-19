@@ -1,0 +1,127 @@
+openapi: 3.0.0
+info: {title: header cursors, version: v1}
+servers:
+  - url: https://api.example.com
+paths:
+  /headed:
+    get:
+      operationId: list_headed
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+  /queried:
+    get:
+      operationId: list_queried
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+  /bodied:
+    post:
+      operationId: list_bodied
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+  /linked:
+    get:
+      operationId: list_linked
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+  /named:
+    get:
+      operationId: list_named
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+  /defaulted:
+    get:
+      operationId: list_defaulted
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {type: object, properties: {id: {type: string}}}
+components:
+  x-stackQL-resources:
+    headed:
+      id: cursor.things.headed
+      name: headed
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1headed/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {requestToken: {key: X-Pagination-Cursor, location: header}, responseToken: {key: X-Pagination-Cursor-Next, location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/headed/methods/list'}]
+    queried:
+      id: cursor.things.queried
+      name: queried
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1queried/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {requestToken: {key: page, location: query}, responseToken: {key: X-Next-Page, location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/queried/methods/list'}]
+    bodied:
+      id: cursor.things.bodied
+      name: bodied
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1bodied/post'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {requestToken: {key: cursor, location: body}, responseToken: {key: X-Next-Cursor, location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/bodied/methods/list'}]
+    linked:
+      id: cursor.things.linked
+      name: linked
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1linked/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {requestToken: {key: page, location: query}, responseToken: {key: link, location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/linked/methods/list'}]
+    named:
+      id: cursor.things.named
+      name: named
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1named/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {algorithm: link_header_next, requestToken: {key: page, location: query}, responseToken: {key: X-Next-Link, location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/named/methods/list'}]
+    defaulted:
+      id: cursor.things.defaulted
+      name: defaulted
+      methods:
+        list:
+          operation: {$ref: '#/paths/~1defaulted/get'}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+          config: {pagination: {requestToken: {key: page, location: query}, responseToken: {key: '', location: header}}}
+      sqlVerbs:
+        select: [{$ref: '#/components/x-stackQL-resources/defaulted/methods/list'}]

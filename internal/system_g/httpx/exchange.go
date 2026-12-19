@@ -129,7 +129,12 @@ func (o *op) paginate(ctx context.Context, buf facade.Buffer) error {
 		if err := emit(ctx, buf, status, body, reqURL); err != nil {
 			return err
 		}
-		next := o.docValue(body, o.req.Continuation.NextTokenPath)
+		var next string
+		if o.req.Continuation.TokenFromHeader {
+			next = o.lastHeader.Get(o.req.Continuation.NextTokenPath)
+		} else {
+			next = o.docValue(body, o.req.Continuation.NextTokenPath)
+		}
 		if next == "" {
 			return nil
 		}
@@ -249,6 +254,10 @@ func nextLink(values []string) string {
 // URL, skipping templating and query assembly — for follow's absolute next-links.
 func (o *op) do(ctx context.Context, token, overrideURL string) (int, []byte, string, error) {
 	reqBody := o.req.Body
+	headerToken := ""
+	if token != "" && o.req.Continuation.TokenInHeader && o.req.Continuation.TokenParam != "" {
+		headerToken, token = token, "" // sent as a header, not in the query
+	}
 	if token != "" && o.req.Continuation.TokenInBody && o.req.Continuation.TokenParam != "" {
 		params := make(map[string]any, len(reqBody.Params)+1)
 		for k, v := range reqBody.Params {
@@ -308,6 +317,9 @@ func (o *op) do(ctx context.Context, token, overrideURL string) (int, []byte, st
 	header := http.Header{}
 	for k, v := range o.req.Headers {
 		header.Set(subst(k, o.bound), subst(v, o.bound))
+	}
+	if headerToken != "" {
+		header.Set(o.req.Continuation.TokenParam, headerToken)
 	}
 	if contentType != "" && header.Get("Content-Type") == "" {
 		header.Set("Content-Type", contentType)

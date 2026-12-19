@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -256,6 +258,82 @@ func TestPaginationFollowsTheLinkHeader(t *testing.T) {
 	defer srv.Close()
 	if n := countRows(t, authRegistry, "stackql_unstable_linked.things.items", omnisdk.Args{Endpoint: srv.URL}); n != 3 {
 		t.Errorf("rows = %d, want both pages", n)
+	}
+}
+
+// A bare token in a response header is sent back verbatim at the request token's place, and an
+// absent or empty header ends the read. A Link header, by name or by algorithm, is still a link.
+func TestPaginationByResponseHeaderToken(t *testing.T) {
+	const cursor = "c2+/="
+	var mu sync.Mutex
+	var requests []string
+	repeat := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		sent := r.URL.Query().Get("page")
+		switch r.URL.Path {
+		case "/headed":
+			sent = r.Header.Get("X-Pagination-Cursor")
+			if r.URL.RawQuery != "" {
+				t.Errorf("header token also sent in the query: %s", r.URL.RawQuery)
+			}
+		case "/bodied":
+			var body struct{ Cursor string }
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			sent = body.Cursor
+		}
+		mu.Lock()
+		requests = append(requests, r.URL.Path+" "+sent)
+		mu.Unlock()
+		if sent != "" && !repeat {
+			if r.URL.Path == "/queried" {
+				w.Header().Set("X-Next-Page", "") // GitLab's last page
+			}
+			fmt.Fprint(w, `[{"id":"2"}]`)
+			return
+		}
+		switch r.URL.Path {
+		case "/headed":
+			w.Header().Set("X-Pagination-Cursor-Next", cursor)
+		case "/queried":
+			w.Header().Set("X-Next-Page", "2")
+		case "/bodied":
+			w.Header().Set("X-Next-Cursor", cursor)
+		case "/linked", "/defaulted":
+			w.Header().Set("Link", `<`+srv.URL+r.URL.Path+`?page=2>; rel="next"`)
+		case "/named":
+			w.Header().Set("X-Next-Link", `<`+srv.URL+`/named?page=2>; rel="next"`)
+		}
+		fmt.Fprint(w, `[{"id":"1"}]`)
+	}))
+	defer srv.Close()
+	for resource, second := range map[string]string{"headed": cursor, "queried": "2", "bodied": cursor, "linked": "2", "named": "2", "defaulted": "2"} {
+		mu.Lock()
+		requests = nil
+		mu.Unlock()
+		if n := countRows(t, authRegistry, "stackql_unstable_cursor.things."+resource, omnisdk.Args{Endpoint: srv.URL}); n != 2 {
+			t.Errorf("%s: rows = %d, want both pages", resource, n)
+		}
+		if want := []string{"/" + resource + " ", "/" + resource + " " + second}; !slices.Equal(requests, want) {
+			t.Errorf("%s: requests = %q, want %q", resource, requests, want)
+		}
+	}
+	repeat = true
+	plan, err := omnisdk.NewSelectFromCatalog(authRegistry, "stackql_unstable_cursor.things.headed", omnisdk.Args{Endpoint: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := plan.Open(context.Background())
+	if err == nil {
+		for rows.Next() {
+		}
+		err = rows.Err()
+		rows.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "did not advance") {
+		t.Fatalf("repeated cursor: error = %v", err)
 	}
 }
 

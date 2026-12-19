@@ -55,6 +55,10 @@ type Continuation struct {
 	// TokenInBody sends the token as a request-body field rather than a query parameter (AWS's JSON
 	// protocols).
 	TokenInBody bool
+	// TokenInHeader sends the token as request header TokenParam.
+	TokenInHeader bool
+	// TokenFromHeader reads the next token verbatim from response header NextTokenPath.
+	TokenFromHeader bool
 	// LinkHeader names the header a link continuation reads; empty is "Link".
 	LinkHeader string
 
