@@ -1,5 +1,7 @@
 package facade
 
+import "net/http"
+
 // HTTPStatusError is a provider response with a non-success status, distinct
 // from a transport failure that produced no response.
 type HTTPStatusError interface {
@@ -43,6 +45,12 @@ type HTTPObserver interface {
 	HTTPRequest(method, url string, body []byte)
 	HTTPResponse(status int, body []byte)
 	HTTPRows(rows any)
+}
+
+// HTTPRequestHeaderObserver optionally receives each observed request's headers, credentials redacted.
+// Federated and role credentials are attached later, at dispatch, so it never sees them.
+type HTTPRequestHeaderObserver interface {
+	HTTPRequestHeader(header http.Header)
 }
 
 // AuthenticationError marks a failed credential exchange, distinct from a

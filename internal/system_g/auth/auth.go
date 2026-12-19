@@ -270,6 +270,8 @@ func (t headerT) Apply(in facade.Page) (facade.Record, error) {
 	return httpx.NewRequestRecord(httpx.Method(in), httpx.URL(in), h, httpx.ReqBody(in)), nil
 }
 
+func (t headerT) CredentialNames() ([]string, []string) { return []string{t.name}, nil }
+
 // queryT sets a query parameter on each outgoing request.
 type queryT struct{ name, value string }
 
@@ -283,6 +285,8 @@ func (t queryT) Apply(in facade.Page) (facade.Record, error) {
 	u.RawQuery = q.Encode()
 	return httpx.NewRequestRecord(httpx.Method(in), u.String(), httpx.Header(in), httpx.ReqBody(in)), nil
 }
+
+func (t queryT) CredentialNames() ([]string, []string) { return nil, []string{t.name} }
 
 // basicCredential is the base64 user:password pair: from a username and password where both
 // resolve, else the credential blob, which stackql's convention holds already encoded.
@@ -403,6 +407,8 @@ func (c chainT) Apply(in facade.Page) (facade.Record, error) {
 	}
 	return rec, nil
 }
+
+func (c chainT) CredentialNames() ([]string, []string) { return httpx.CredentialNames(c...) }
 
 // TLS is the transport security a connection needs. Each of CA, certificate and key comes from a
 // file or from base64 PEM data; data wins.

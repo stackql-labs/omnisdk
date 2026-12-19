@@ -295,6 +295,12 @@ type HTTPObserver interface {
 	HTTPRows(rows any)
 }
 
+// HTTPRequestHeaderObserver optionally receives each observed request's headers, credentials redacted.
+// Federated and role credentials are attached later, at dispatch, so it never sees them.
+type HTTPRequestHeaderObserver interface {
+	HTTPRequestHeader(header http.Header)
+}
+
 // ResponseSelectionErrorPolicy controls absent collection keys on document reads.
 // Nil preserves strict selection errors when StrictResponseSelection is enabled.
 type ResponseSelectionErrorPolicy interface{ IgnoreMissingKey(key string) bool }
