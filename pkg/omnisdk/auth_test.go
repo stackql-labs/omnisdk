@@ -2,19 +2,25 @@ package omnisdk_test
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"github.com/stackql-labs/omnisdk/pkg/query"
@@ -266,6 +272,75 @@ func TestSuccessorAddsASecondHeader(t *testing.T) {
 	h := rc.reqs["dualkey"].Header
 	if h.Get("DD-API-KEY") != "api-1" || h.Get("DD-APPLICATION-KEY") != "app-2" {
 		t.Errorf("headers = %v, want both keys", h)
+	}
+}
+
+// OVH signing reads its keys from the document's variables, or from the caller's auth over them, and
+// its clock from the document's time_url; a partial key set names what is missing.
+func TestOVHSigningFromTheDocumentAndFromAuth(t *testing.T) {
+	var lookups atomic.Int32
+	var mu sync.Mutex
+	var seen []http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/time" {
+			lookups.Add(1)
+			fmt.Fprint(w, time.Now().Add(2*time.Hour).Unix())
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		secret := map[string]string{"doc-ak": "doc-as+doc-ck", "auth-ak": "auth-as+auth-ck"}[r.Header.Get("X-Ovh-Application")]
+		ts := r.Header.Get("X-Ovh-Timestamp")
+		sum := sha1.Sum([]byte(secret + "+" + r.Method + "+http://" + r.Host + r.RequestURI + "+" + string(body) + "+" + ts))
+		sent, _ := strconv.ParseInt(ts, 10, 64)
+		if secret == "" || r.Header.Get("X-Ovh-Signature") != "$1$"+hex.EncodeToString(sum[:]) || time.Until(time.Unix(sent, 0)) < time.Hour {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[{"id":"1"}]}`)
+	}))
+	defer srv.Close()
+	t.Setenv("TEST_OVH_API", srv.URL)
+	t.Setenv("TEST_OVH_APPLICATION_KEY", "doc-ak")
+	t.Setenv("TEST_OVH_APPLICATION_SECRET", "doc-as")
+	t.Setenv("TEST_OVH_CONSUMER_KEY", "doc-ck")
+	node := omnisdk.NewNode("o", "stackql_unstable_ovh.things.items", nil)
+	runNodes(t, omnisdk.Args{Endpoint: srv.URL}, node)
+	runNodes(t, omnisdk.Args{Endpoint: srv.URL, AuthByProvider: map[string]*omnisdk.Auth{
+		"ovh": {Type: "ovh_signing_v1", ApplicationKey: "auth-ak", ApplicationSecret: "auth-as", ConsumerKey: "auth-ck"},
+	}}, node)
+	mu.Lock()
+	if len(seen) != 2 || seen[0].Get("X-Ovh-Consumer") != "doc-ck" || seen[1].Get("X-Ovh-Consumer") != "auth-ck" || lookups.Load() != 1 {
+		t.Errorf("seen %v, %d time lookups", seen, lookups.Load())
+	}
+	mu.Unlock()
+
+	open := func(args omnisdk.Args) error {
+		g, err := omnisdk.NewGraph([]omnisdk.Node{node}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl, err := omnisdk.NewGraphQuery(authRegistry, g, args)
+		if err != nil {
+			return err
+		}
+		rows, err := pl.Open(context.Background())
+		if err == nil {
+			rows.Close()
+		}
+		return err
+	}
+	// An ovh_signing_v1 the caller names is the caller's whole key set, as with OCI.
+	err := open(omnisdk.Args{Endpoint: srv.URL, AuthByProvider: map[string]*omnisdk.Auth{"ovh": {Type: "ovh_signing_v1", ApplicationKey: "auth-ak"}}})
+	if err == nil || !strings.Contains(err.Error(), "application_secret, consumer_key") {
+		t.Errorf("caller's partial key set: %v", err)
+	}
+	t.Setenv("TEST_OVH_CONSUMER_KEY", "")
+	if err := open(omnisdk.Args{Endpoint: srv.URL}); err == nil || !strings.Contains(err.Error(), "TEST_OVH_CONSUMER_KEY") || strings.Contains(err.Error(), "doc-a") {
+		t.Fatalf("partial key set: %v", err)
 	}
 }
 

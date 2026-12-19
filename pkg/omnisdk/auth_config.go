@@ -78,4 +78,12 @@ type AuthConfig struct {
 	OciPassphraseEnvVar         string `json:"passphrase_env_var" yaml:"passphrase_env_var"`
 	OciRegion                   string `json:"region" yaml:"region"`
 	OciRegionEnvVar             string `json:"region_env_var" yaml:"region_env_var"`
+	// OVH request signing (ovh_signing_v1).
+	OvhApplicationKey          string `json:"application_key" yaml:"application_key"`
+	OvhApplicationKeyEnvVar    string `json:"application_key_env_var" yaml:"application_key_env_var"`
+	OvhApplicationSecret       string `json:"application_secret" yaml:"application_secret"`
+	OvhApplicationSecretEnvVar string `json:"application_secret_env_var" yaml:"application_secret_env_var"`
+	OvhConsumerKey             string `json:"consumer_key" yaml:"consumer_key"`
+	OvhConsumerKeyEnvVar       string `json:"consumer_key_env_var" yaml:"consumer_key_env_var"`
+	OvhTimeURL                 string `json:"time_url" yaml:"time_url"`
 }

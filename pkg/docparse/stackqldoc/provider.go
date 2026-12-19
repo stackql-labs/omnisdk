@@ -103,6 +103,8 @@ func (p *provider) Security() aot.Security {
 	switch strings.ToLower(t) {
 	case "oci_signing_v1":
 		return security{scheme: aot.SchemeOCI, name: t}
+	case "ovh_signing_v1":
+		return security{scheme: aot.SchemeOVH, name: t}
 	case "aws_signing_v4":
 		return security{scheme: aot.SchemeAWSSigV4, name: t}
 	case "service_account":
@@ -141,6 +143,11 @@ type authConfig struct {
 	Scopes               []string                          `yaml:"scopes"`
 	GrantType            string                            `yaml:"grant_type"`
 	Successor            *authConfig                       `yaml:"successor"`
+
+	ApplicationKeyEnvVar    string `yaml:"application_key_env_var"`
+	ApplicationSecretEnvVar string `yaml:"application_secret_env_var"`
+	ConsumerKeyEnvVar       string `yaml:"consumer_key_env_var"`
+	TimeURL                 string `yaml:"time_url"`
 }
 
 func (a *authConfig) defaults() *aot.AuthDefaults {
@@ -151,7 +158,7 @@ func (a *authConfig) defaults() *aot.AuthDefaults {
 		CredentialsEnvVar: a.CredentialsEnvVar, UsernameEnvVar: a.UsernameVar, PasswordEnvVar: a.PasswordVar,
 		ClientIDEnvVar: a.ClientIDEnvVar, ClientSecretEnvVar: a.ClientSecretEnvVar,
 		TokenURL: strings.TrimSpace(a.TokenURL), TokenURLVariables: declaredAuthVariables(a.Variables), Scopes: a.Scopes, GrantType: a.GrantType,
-		Successor: a.Successor.defaults()}
+		Successor: a.Successor.defaults(), ApplicationKeyEnvVar: a.ApplicationKeyEnvVar, ApplicationSecretEnvVar: a.ApplicationSecretEnvVar, ConsumerKeyEnvVar: a.ConsumerKeyEnvVar, TimeURL: strings.TrimSpace(a.TimeURL)}
 }
 
 // AuthDefaults are the document's auth settings beyond its scheme.
