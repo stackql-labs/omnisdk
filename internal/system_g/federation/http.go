@@ -14,6 +14,7 @@ import (
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 // Endpoint accepts HTTPS and HTTP on loopback for local identity providers.
@@ -41,6 +42,9 @@ func JSON(ctx context.Context, method, endpoint, bearer string, form url.Values,
 func sendJSON(ctx context.Context, method, endpoint, bearer, contentType string, requestBody io.Reader, result any) error {
 	u, err := Endpoint(endpoint)
 	if err != nil {
+		return err
+	}
+	if err := requestpolicy.CheckDestination(ctx, u.String()); err != nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), requestBody)

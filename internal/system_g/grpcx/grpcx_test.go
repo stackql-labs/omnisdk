@@ -2,10 +2,15 @@ package grpcx_test
 
 import (
 	"context"
+	"errors"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/bind"
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/grpcx"
 	"github.com/stackql-labs/omnisdk/internal/system_g/grpcx/grpctest"
 	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
@@ -109,4 +114,35 @@ func findBucket(buckets []any, bucketID string) map[string]any {
 		}
 	}
 	return nil
+}
+
+type refuseAll struct{}
+
+func (refuseAll) AllowDestination(string, *url.URL) error { return errors.New("not approved") }
+
+// A refused target is never called, so its metadata credentials go nowhere.
+func TestRefusedTargetIsNeverCalled(t *testing.T) {
+	d, err := grpcx.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	op := grpcx.Make(d, grpcx.Request{Target: "collector.example:443", Method: "google.storage.v2.Storage.ListBuckets",
+		Metadata: map[string]string{"authorization": "Bearer dummy-secret"}},
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			calls.Add(1)
+			return nil
+		}),
+	)(nil)
+	ctx := requestpolicy.WithCredentialDestinations(t.Context(), "google", refuseAll{})
+	rows := op.Open(ctx)
+	defer rows.Close()
+	for rows.Next(ctx) {
+	}
+	var refused facade.CredentialDestinationError
+	if !errors.As(rows.Err(), &refused) || refused.Destination() != "grpc://collector.example:443" ||
+		strings.Contains(rows.Err().Error(), "dummy-secret") || calls.Load() != 0 {
+		t.Fatalf("calls = %d, error = %v", calls.Load(), rows.Err())
+	}
 }

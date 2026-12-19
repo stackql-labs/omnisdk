@@ -358,6 +358,9 @@ type Args struct {
 	LegacyPagination bool `json:"legacy_pagination,omitempty"`
 	// HTTPReadErrors is an explicit opt-in; nil preserves strict upstream errors.
 	HTTPReadErrors HTTPReadErrorPolicy `json:"-"`
+	// CredentialDestinations refuses destinations for each provider's credentials before they are
+	// attached or signed, and on every redirect hop. Nil allows every destination.
+	CredentialDestinations CredentialDestinationPolicy `json:"-"`
 	// HTTPObserver optionally receives document request diagnostics; nil adds no stages.
 	HTTPObserver HTTPObserver `json:"-"`
 	// Relations binds opaque read handles resolved by the caller's analyzer.

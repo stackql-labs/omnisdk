@@ -12,6 +12,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/buffer"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/record"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 	"github.com/stackql-labs/omnisdk/internal/system_g/value"
 )
 
@@ -100,7 +101,7 @@ func (e *sendExchange) Open(ctx context.Context) facade.Records {
 
 // send performs one already-signed request record; no signing happens here.
 func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte, error) {
-	client := ClientFrom(ctx, e.client)
+	client := checkRedirects(ctx, ClientFrom(ctx, e.client))
 	ctx, cancel := requestContext(ctx, client)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, Method(rec), URL(rec), bytes.NewReader(ReqBody(rec)))
@@ -112,12 +113,15 @@ func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte
 			req.Header.Add(name, v)
 		}
 	}
+	if err := requestpolicy.CheckDestination(ctx, req.URL.String()); err != nil {
+		return 0, nil, err
+	}
 	if err := facade.CheckTransport(ctx, "transport/http/"+req.URL.Host, req.Method); err != nil {
 		return 0, nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, refusedDestination(err)
 	}
 	defer resp.Body.Close()
 	payload, err := readBody(ctx, resp, URL(rec))

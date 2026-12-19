@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 func TestIdentityCenterPollingAndRefresh(t *testing.T) {
@@ -184,5 +186,23 @@ func TestIdentityCenterPollingStops(t *testing.T) {
 				t.Fatalf("Complete returned %v, want %v", err, test.want)
 			}
 		})
+	}
+}
+
+type refuseAll struct{}
+
+func (refuseAll) AllowDestination(string, *url.URL) error { return errors.New("not approved") }
+
+// Every Identity Center call is checked before it is sent; a refused one is never contacted.
+func TestIdentityCenterRefusedEndpointIsNeverContacted(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	profile := AWSSSOProfile{Session: "corp", Region: "us-east-1", StartURL: "https://example.test/start", Account: "123456789012", Role: "Operator"}
+	ctx := requestpolicy.WithCredentialDestinations(t.Context(), "aws", refuseAll{})
+	_, _, err := BeginAWSDeviceLogin(ctx, profile, AWSSSOEndpoints{OIDC: server.URL, Portal: server.URL}, "")
+	var refused facade.CredentialDestinationError
+	if !errors.As(err, &refused) || refused.Destination() != server.URL || calls.Load() != 0 {
+		t.Fatalf("requests = %d, error = %v", calls.Load(), err)
 	}
 }

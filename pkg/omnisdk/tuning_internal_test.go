@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 func TestProviderPageLimitInheritanceAndIsolation(t *testing.T) {
@@ -157,5 +158,31 @@ func TestProviderProxyPortInheritanceAndIsolation(t *testing.T) {
 	}
 	if original.Port() != "8030" {
 		t.Fatal("proxy override mutated the proxy URL")
+	}
+}
+
+type recordDestination struct{ asked *string }
+
+func (r recordDestination) AllowDestination(provider string, destination *url.URL) error {
+	*r.asked = provider + " " + destination.String()
+	return nil
+}
+
+// The policy is asked with the provider's canonical name, without the prefix or tenancy, and only
+// the scheme and host of the destination; an unparseable one is refused without being quoted.
+func TestCredentialDestinationsBindCanonicalProvider(t *testing.T) {
+	var asked string
+	policies := newProviderPolicies(Args{CredentialDestinations: recordDestination{&asked}})
+	for _, name := range []string{"stackql_unstable_widgets", "widgets", scopeName("stackql_unstable_widgets", "tenant-a")} {
+		asked = ""
+		ctx := policies.ForProvider(context.Background(), name)
+		if err := requestpolicy.CheckDestination(ctx, "HTTPS://Widgets.Example:8443/v1?key=dummy-secret"); err != nil || asked != "widgets https://widgets.example:8443" {
+			t.Fatalf("%q: asked %q, error = %v", name, asked, err)
+		}
+		for _, invalid := range []string{"https://%zz/dummy-secret", "https:///dummy-secret"} {
+			if err := requestpolicy.CheckDestination(ctx, invalid); err == nil || strings.Contains(err.Error(), "dummy-secret") {
+				t.Fatalf("%q: invalid destination error = %v", name, err)
+			}
+		}
 	}
 }

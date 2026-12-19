@@ -86,11 +86,12 @@ type providerPolicy struct {
 }
 
 type providerPolicies struct {
-	tuning      Tuning
-	byProvider  map[string]ProviderTuning
-	scopeTuning map[string]ProviderTuning
-	mu          sync.Mutex
-	policies    map[string]providerPolicy
+	tuning       Tuning
+	byProvider   map[string]ProviderTuning
+	scopeTuning  map[string]ProviderTuning
+	destinations facade.CredentialDestinationPolicy
+	mu           sync.Mutex
+	policies     map[string]providerPolicy
 }
 
 func newProviderPolicies(args Args) facade.RequestPolicy {
@@ -101,7 +102,8 @@ func newProviderPolicies(args Args) facade.RequestPolicy {
 	for _, binding := range args.ProviderAliases {
 		scopes[scopeName(binding.Provider, binding.Tenancy)] = binding.Tuning
 	}
-	return &providerPolicies{tuning: args.Tuning, byProvider: maps.Clone(args.TuningByProvider), scopeTuning: scopes, policies: map[string]providerPolicy{}}
+	return &providerPolicies{tuning: args.Tuning, byProvider: maps.Clone(args.TuningByProvider), scopeTuning: scopes,
+		destinations: args.CredentialDestinations, policies: map[string]providerPolicy{}}
 }
 
 func (p *providerPolicies) ForProvider(ctx context.Context, name string) context.Context {
@@ -164,6 +166,8 @@ func (p *providerPolicies) ForProvider(ctx context.Context, name string) context
 	ctx = httpx.WithMaxResponseBytes(ctx, policy.maxResponseBytes)
 	ctx = httpx.WithProxyPort(ctx, policy.proxy)
 	ctx = retry.WithPolicy(ctx, policy.retry)
+	provider, _, _ := strings.Cut(name, "\x00")
+	ctx = requestpolicy.WithCredentialDestinations(ctx, provider, p.destinations)
 	return admit.WithAdmissions(ctx, policy.admissions)
 }
 

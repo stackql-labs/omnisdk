@@ -2,15 +2,21 @@ package httpx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
+	"github.com/stackql-labs/omnisdk/internal/system_g/retry"
 )
 
 func TestHTTPXPageNumberRejectsRepeatedPage(t *testing.T) {
@@ -330,5 +336,99 @@ func TestReadErrorPolicyNeverSuppressesMutationOrOtherStatuses(t *testing.T) {
 		if err != nil || count != tc.want {
 			t.Fatalf("read=%v status=%d rows=%d error=%v", tc.read, tc.status, count, err)
 		}
+	}
+}
+
+// destinationAllowList allows the listed hosts and records what it was asked.
+type destinationAllowList struct {
+	mu      sync.Mutex
+	allowed map[string]bool
+	asked   []string
+}
+
+func (p *destinationAllowList) AllowDestination(provider string, destination *url.URL) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, provider+" "+destination.String())
+	if p.allowed[destination.Host] {
+		return nil
+	}
+	return errors.New("not an approved endpoint")
+}
+
+type countingSign struct{ n *atomic.Int32 }
+
+func (s countingSign) Apply(in facade.Page) (facade.Record, error) {
+	s.n.Add(1)
+	return signStub{}.Apply(in)
+}
+
+// A refused collector receives no request and nothing is signed for it, whether it is named
+// directly, by a next link, a Link header or a redirect; the refusal is terminal and carries no secret.
+func TestHTTPXCredentialDestinationPolicy(t *testing.T) {
+	var collectorHits, regionalHits atomic.Int32
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		collectorHits.Add(1)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer collector.Close()
+	stolen := collector.URL + "/steal?key=dummy-secret"
+	regional := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		regionalHits.Add(1)
+		switch r.URL.Path {
+		case "/redirect":
+			http.Redirect(w, r, stolen, http.StatusTemporaryRedirect)
+		case "/link":
+			w.Header().Set("Link", "<"+stolen+">; rel=\"next\"")
+			fmt.Fprint(w, `{}`)
+		default:
+			fmt.Fprintf(w, `{"next":%q}`, stolen)
+		}
+	}))
+	defer regional.Close()
+	for _, tc := range []struct {
+		name                   string
+		url                    string
+		cont                   Continuation
+		pages, regional, signs int32
+	}{
+		{"allowed", regional.URL + "/items", Continuation{}, 1, 1, 1},
+		{"refused", stolen, Continuation{}, 0, 0, 0},
+		{"next link", regional.URL + "/items", Continuation{Kind: ContFollow, NextTokenPath: "next"}, 1, 1, 1},
+		{"link header", regional.URL + "/link", Continuation{Kind: ContLink}, 1, 1, 1},
+		{"redirect", regional.URL + "/redirect", Continuation{}, 0, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			collectorHits.Store(0)
+			regionalHits.Store(0)
+			var signs atomic.Int32
+			policy := &destinationAllowList{allowed: map[string]bool{strings.TrimPrefix(regional.URL, "http://"): true}}
+			ctx := requestpolicy.WithCredentialDestinations(context.Background(), "demo", policy)
+			ctx = retry.WithPolicy(ctx, retry.New(retry.Config{Tries: 3, Backoff: retry.NewConstant(time.Millisecond)}))
+			req := Request{Method: http.MethodGet, URL: tc.url, Continuation: tc.cont, Headers: map[string]string{"X-Api-Key": "dummy-secret"}}
+			rows := Make(req, nil, countingSign{&signs})(nil).Open(ctx)
+			var pages int32
+			for rows.Next(ctx) {
+				pages++
+			}
+			err := rows.Err()
+			rows.Close()
+			if collectorHits.Load() != 0 || pages != tc.pages || regionalHits.Load() != tc.regional || signs.Load() != tc.signs {
+				t.Fatalf("collector=%d pages=%d regional=%d signed=%d error=%v", collectorHits.Load(), pages, regionalHits.Load(), signs.Load(), err)
+			}
+			if tc.name == "allowed" {
+				if err != nil || len(policy.asked) != 1 || policy.asked[0] != "demo "+regional.URL {
+					t.Fatalf("asked=%v error=%v", policy.asked, err)
+				}
+				return
+			}
+			var refused facade.CredentialDestinationError
+			if !errors.As(err, &refused) || refused.Provider() != "demo" || refused.Destination() != collector.URL {
+				t.Fatalf("error = %v, want a refusal of %s", err, collector.URL)
+			}
+			if strings.Contains(err.Error(), "dummy-secret") {
+				t.Fatalf("error carries a secret: %v", err)
+			}
+		})
 	}
 }

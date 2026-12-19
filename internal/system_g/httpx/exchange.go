@@ -18,6 +18,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/buffer"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/record"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 	"github.com/stackql-labs/omnisdk/internal/system_g/retry"
 	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 	"github.com/stackql-labs/omnisdk/internal/system_g/value"
@@ -300,6 +301,10 @@ func (o *op) do(ctx context.Context, token, overrideURL string) (int, []byte, st
 		}
 	}
 
+	// Before templated headers or transforms attach credentials or sign.
+	if err := requestpolicy.CheckDestination(ctx, u); err != nil {
+		return 0, nil, u, err
+	}
 	header := http.Header{}
 	for k, v := range o.req.Headers {
 		header.Set(subst(k, o.bound), subst(v, o.bound))
@@ -392,7 +397,7 @@ func logWire(ctx context.Context, method, rawURL string, status int, err error, 
 
 // sendOnce performs exactly one request and returns the status, body, and response header.
 func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http.Header, error) {
-	client := ClientFrom(ctx, o.client)
+	client := checkRedirects(ctx, ClientFrom(ctx, o.client))
 	ctx, cancel := requestContext(ctx, client)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, Method(rec), URL(rec), bytes.NewReader(ReqBody(rec)))
@@ -416,7 +421,7 @@ func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, err
+		return 0, nil, nil, refusedDestination(err)
 	}
 	defer resp.Body.Close()
 	payload, err := readBody(ctx, resp, URL(rec))

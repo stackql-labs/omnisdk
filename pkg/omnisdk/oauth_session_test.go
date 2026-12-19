@@ -3,12 +3,17 @@ package omnisdk
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"golang.org/x/oauth2"
 )
 
 func TestOAuthSessionAuthorizationCodeAndRefresh(t *testing.T) {
@@ -89,5 +94,73 @@ func TestOAuthSessionAuthorizationCodeAndRefresh(t *testing.T) {
 	session.Close()
 	if _, err := session.Auth(t.Context()); err == nil || calls.Load() != 3 {
 		t.Fatal("closed session returned credentials or reached the token endpoint")
+	}
+}
+
+type allowHost string
+
+func (h allowHost) AllowDestination(_ string, destination *url.URL) error {
+	if destination.Host != string(h) {
+		return errors.New("not an approved endpoint")
+	}
+	return nil
+}
+
+// Logins and refreshes made outside a query check the token endpoint before sending a code, a
+// refresh token or a device code, and never follow a token endpoint's redirect to another host.
+func TestLoginsCheckCredentialDestination(t *testing.T) {
+	var collectorHits atomic.Int32
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { collectorHits.Add(1) }))
+	defer collector.Close()
+	regional := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, collector.URL+"/token", http.StatusTemporaryRedirect)
+	}))
+	defer regional.Close()
+	ctx := WithCredentialDestinations(t.Context(), "demo", allowHost(strings.TrimPrefix(regional.URL, "http://")))
+	t.Setenv("OMNI_TEST_OAUTH_CLIENT", "test-client")
+	login := func(tokenURL string) *OAuthLogin {
+		login, _, err := (Auth{ClientIDEnvVar: "OMNI_TEST_OAUTH_CLIENT", ClientSecret: "dummy-secret", TokenURL: tokenURL,
+			AuthorizationURL: regional.URL + "/authorize", RedirectURI: "http://localhost/callback"}).BeginOAuthLogin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return login
+	}
+	complete := func(l *OAuthLogin) error {
+		_, err := l.Complete(ctx, url.Values{"code": {"dummy-code"}, "state": {l.state}})
+		return err
+	}
+	expired := &oauth2.Token{AccessToken: "old", RefreshToken: "dummy-refresh", Expiry: time.Now().Add(-time.Hour)}
+	refused := map[string]func() error{
+		"code exchange": func() error { return complete(login(collector.URL + "/token")) },
+		"refresh": func() error {
+			_, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}}, token: expired}).Auth(ctx)
+			return err
+		},
+		"device authorization": func() error {
+			_, _, err := (Auth{ClientID: "public-app", Tenant: "organizations", TokenURL: regional.URL + "/token",
+				AzureDeviceCode: &AzureDeviceCode{DeviceAuthorizationURL: collector.URL + "/devicecode"}}).BeginAzureDeviceLogin(ctx)
+			return err
+		},
+		"device sign-in": func() error {
+			_, err := (&AzureDeviceLogin{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}},
+				device: &oauth2.DeviceAuthResponse{DeviceCode: "dummy-device", Expiry: time.Now().Add(time.Minute)}}).Complete(ctx)
+			return err
+		},
+	}
+	for name, run := range refused {
+		var refusal CredentialDestinationError
+		if err := run(); !errors.As(err, &refusal) || refusal.Destination() != collector.URL || strings.Contains(err.Error(), "dummy-") {
+			t.Errorf("%s: error = %v, want a refusal of %s", name, err, collector.URL)
+		}
+	}
+	if err := complete(login(regional.URL + "/token")); err == nil {
+		t.Error("redirected code exchange succeeded")
+	}
+	if _, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: regional.URL + "/token"}}, token: expired}).Auth(ctx); err == nil {
+		t.Error("redirected refresh succeeded")
+	}
+	if collectorHits.Load() != 0 {
+		t.Fatalf("collector received %d requests", collectorHits.Load())
 	}
 }
