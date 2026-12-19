@@ -95,12 +95,16 @@ func (g gates) startedNames() string {
 
 func (g gates) started() int { return len(g.startedNames()) }
 
-// releaseStarted lets every running node finish.
+// releaseStarted lets the nodes running now finish, not those that start as slots free up.
 func (g gates) releaseStarted() {
+	var running []*gate
 	for _, gt := range g.gate {
 		if gt.started.Load() {
-			closeOnce(gt.release)
+			running = append(running, gt)
 		}
+	}
+	for _, gt := range running {
+		closeOnce(gt.release)
 	}
 }
 
