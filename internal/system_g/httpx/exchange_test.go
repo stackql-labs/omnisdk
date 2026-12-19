@@ -433,6 +433,51 @@ func TestHTTPXCredentialDestinationPolicy(t *testing.T) {
 	}
 }
 
+// queryKey places an API key in the query, as an api_key auth method does.
+type queryKey struct{}
+
+func (queryKey) Apply(in facade.Page) (facade.Record, error) {
+	u, err := url.Parse(URL(in))
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("api_key", "dummy-secret")
+	u.RawQuery = q.Encode()
+	return NewRequestRecord(Method(in), u.String(), Header(in), ReqBody(in)), nil
+}
+
+func (queryKey) CredentialNames() ([]string, []string) { return nil, []string{"api_key"} }
+
+// An error naming the request's URL names it with the query credentials redacted.
+func TestHTTPXErrorsRedactQueryCredentials(t *testing.T) {
+	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closed.Close()
+	large := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, strings.Repeat("x", 512))
+	}))
+	defer large.Close()
+	for name, tc := range map[string]struct {
+		url string
+		ctx context.Context
+	}{
+		"transport error": {closed.URL + "/items?page=2", context.Background()},
+		"over the budget": {large.URL + "/items?page=2", WithMaxResponseBytes(context.Background(), 100)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := Make(Request{Method: http.MethodGet, URL: tc.url}, nil, queryKey{})(nil).Open(tc.ctx)
+			for rows.Next(tc.ctx) {
+			}
+			err := rows.Err()
+			rows.Close()
+			if err == nil || strings.Contains(err.Error(), "dummy-secret") ||
+				!strings.Contains(err.Error(), "api_key="+Redacted) || !strings.Contains(err.Error(), "page=2") {
+				t.Fatalf("error = %v, want the URL with only its api_key redacted", err)
+			}
+		})
+	}
+}
+
 func TestHTTPXRedactQueryKeepsOtherParameters(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://h.test/p?b=2&api_key=s3cret&a=1&api_key=again": "https://h.test/p?b=2&api_key=[redacted]&a=1&api_key=[redacted]",
