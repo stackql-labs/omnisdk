@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 	"github.com/stackql-labs/omnisdk/internal/system_g/secret"
 	"golang.org/x/oauth2"
 )
@@ -79,6 +80,9 @@ func (a Auth) BeginAzureDeviceLogin(ctx context.Context) (*AzureDeviceLogin, Dev
 	}
 	config := oauth2.Config{ClientID: clientID, Scopes: scopes,
 		Endpoint: oauth2.Endpoint{DeviceAuthURL: deviceURL, TokenURL: tokenURL, AuthStyle: oauth2.AuthStyleInParams}}
+	if err := requestpolicy.CheckDestination(ctx, deviceURL); err != nil {
+		return nil, DevicePrompt{}, err
+	}
 	form := url.Values{"client_id": {clientID}, "scope": {strings.Join(scopes, " ")}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, deviceURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -114,6 +118,9 @@ func (l *AzureDeviceLogin) Complete(ctx context.Context) (*OAuthSession, error) 
 	l.mu.Unlock()
 	if device == nil {
 		return nil, errors.New("omnisdk: Azure device login already used")
+	}
+	if err := requestpolicy.CheckDestination(ctx, l.config.Endpoint.TokenURL); err != nil {
+		return nil, err
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, nativeOAuthHTTPClient(ctx))
 	token, err := l.config.DeviceAccessToken(ctx, device)

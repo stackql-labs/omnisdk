@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 type baseSource struct{}
@@ -311,5 +313,47 @@ func TestWebIdentityUsesUnsignedRequestAndCachesCredentials(t *testing.T) {
 				t.Errorf("STS requests = %d, want 1", calls.Load())
 			}
 		})
+	}
+}
+
+type refuseAll struct{}
+
+func (refuseAll) AllowDestination(string, *url.URL) error { return errors.New("not approved") }
+
+type countingBase struct{ calls *atomic.Int32 }
+
+func (b countingBase) Retrieve(ctx context.Context) (facade.AWSCredentials, error) {
+	b.calls.Add(1)
+	return baseSource{}.Retrieve(ctx)
+}
+
+// A refused STS endpoint gets no request, and no base credentials or assertion are fetched for it.
+func TestRefusedEndpointIsNeverContacted(t *testing.T) {
+	var calls, fetched atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	assumeRole, err := New(fixtureConfig(server.URL), countingBase{&fetched}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := fixtureConfig(server.URL)
+	cfg.ExternalID = ""
+	webIdentity, err := NewWebIdentity(cfg, func(context.Context) (string, error) {
+		fetched.Add(1)
+		return "workload.jwt", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := requestpolicy.WithCredentialDestinations(t.Context(), "aws", refuseAll{})
+	for _, source := range []facade.AWSCredentialSource{assumeRole, webIdentity} {
+		_, err := source.Retrieve(ctx)
+		var refused facade.CredentialDestinationError
+		if !errors.As(err, &refused) || refused.Provider() != "aws" || strings.Contains(err.Error(), "BASESECRET") {
+			t.Fatalf("error = %v, want a refusal", err)
+		}
+	}
+	if calls.Load() != 0 || fetched.Load() != 0 {
+		t.Fatalf("requests = %d, credentials fetched = %d", calls.Load(), fetched.Load())
 	}
 }

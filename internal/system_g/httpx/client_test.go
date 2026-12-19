@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 func TestRequestTimeoutCoversHeadersAndBody(t *testing.T) {
@@ -185,4 +187,51 @@ func TestRequestTimeoutPreservesClientOverrideAndParentDeadline(t *testing.T) {
 func mustDeadline(ctx context.Context) time.Time {
 	d, _ := ctx.Deadline()
 	return d
+}
+
+// The send node checks its destination, and every redirect hop, before credentials leave.
+func TestSendNodeCredentialDestination(t *testing.T) {
+	var collectorHits atomic.Int32
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { collectorHits.Add(1) }))
+	defer collector.Close()
+	stolen := collector.URL + "/steal?key=dummy-secret"
+	regional := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, stolen, http.StatusTemporaryRedirect)
+	}))
+	defer regional.Close()
+	policy := &destinationAllowList{allowed: map[string]bool{strings.TrimPrefix(regional.URL, "http://"): true}}
+	ctx := requestpolicy.WithCredentialDestinations(context.Background(), "demo", policy)
+	for _, target := range []string{stolen, regional.URL + "/redirect"} {
+		rec := NewRequestRecord(http.MethodGet, target, http.Header{"X-Api-Key": {"dummy-secret"}}, nil)
+		_, _, err := (&sendExchange{}).send(ctx, rec)
+		var refused facade.CredentialDestinationError
+		if !errors.As(err, &refused) || strings.Contains(err.Error(), "dummy-secret") {
+			t.Fatalf("%s: error = %v, want a refusal without the secret", target, err)
+		}
+	}
+	if collectorHits.Load() != 0 {
+		t.Fatalf("collector received %d requests", collectorHits.Load())
+	}
+}
+
+// Checking redirect hops keeps the client's own redirect policy, or net/http's limit of 10.
+func TestCheckedRedirectsKeepClientPolicy(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	}))
+	defer server.Close()
+	allowAll := &destinationAllowList{allowed: map[string]bool{strings.TrimPrefix(server.URL, "http://"): true}}
+	ctx := requestpolicy.WithCredentialDestinations(context.Background(), "demo", allowAll)
+	rec := NewRequestRecord(http.MethodGet, server.URL+"/loop", nil, nil)
+	if _, _, err := (&sendExchange{}).send(ctx, rec); err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") || hits.Load() != 10 {
+		t.Fatalf("hits = %d, error = %v", hits.Load(), err)
+	}
+	hits.Store(0)
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	status, _, err := (&sendExchange{}).send(WithClient(ctx, noFollow), rec)
+	if err != nil || status != http.StatusFound || hits.Load() != 1 {
+		t.Fatalf("status = %d, hits = %d, error = %v", status, hits.Load(), err)
+	}
 }

@@ -2,15 +2,20 @@ package federation
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 func TestBearerRenewalReadsRotatedAssertionAndImpersonates(t *testing.T) {
@@ -69,5 +74,30 @@ func TestBearerRenewalReadsRotatedAssertionAndImpersonates(t *testing.T) {
 	}
 	if exchanges.Load() != 2 || impersonations.Load() != 2 {
 		t.Fatal("expected one exchange and impersonation per credential lifetime")
+	}
+}
+
+type refuseAll struct{}
+
+func (refuseAll) AllowDestination(string, *url.URL) error { return errors.New("not approved") }
+
+// A refused token exchange endpoint receives neither the assertion nor any request.
+func TestBearerRefusedEndpointIsNeverContacted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte("dummy-secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	source := NewBearer(File(path), server.URL+"/sts", url.Values{}, "subject_token", "", nil)
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = source.Authenticate(requestpolicy.WithCredentialDestinations(t.Context(), "google", refuseAll{}), req, nil)
+	var refused facade.CredentialDestinationError
+	if !errors.As(err, &refused) || strings.Contains(err.Error(), "dummy-secret") || calls.Load() != 0 {
+		t.Fatalf("requests = %d, error = %v", calls.Load(), err)
 	}
 }

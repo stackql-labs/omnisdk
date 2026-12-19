@@ -2,6 +2,10 @@ package requestpolicy
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
@@ -51,3 +55,53 @@ func ForProvider(ctx context.Context, provider string) context.Context {
 	}
 	return ctx
 }
+
+type destinationKey struct{}
+
+type destinations struct {
+	provider string
+	policy   facade.CredentialDestinationPolicy
+}
+
+// WithCredentialDestinations binds the policy for provider's credentials; nil allows every destination.
+func WithCredentialDestinations(ctx context.Context, provider string, policy facade.CredentialDestinationPolicy) context.Context {
+	return context.WithValue(ctx, destinationKey{}, destinations{provider: provider, policy: policy})
+}
+
+// HasCredentialDestinations reports whether requests on ctx are checked.
+func HasCredentialDestinations(ctx context.Context) bool {
+	d, _ := ctx.Value(destinationKey{}).(destinations)
+	return d.policy != nil
+}
+
+// CheckDestination refuses rawURL when the bound policy does not allow the provider's credentials there.
+func CheckDestination(ctx context.Context, rawURL string) error {
+	d, _ := ctx.Value(destinationKey{}).(destinations)
+	if d.policy == nil {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		// The parse error quotes the URL, which may carry secrets.
+		return &destinationError{provider: d.provider, cause: errors.New("invalid destination URL")}
+	}
+	origin := &url.URL{Scheme: strings.ToLower(u.Scheme), Host: strings.ToLower(u.Host)}
+	if err := d.policy.AllowDestination(d.provider, origin); err != nil {
+		return &destinationError{provider: d.provider, destination: origin.String(), cause: err}
+	}
+	return nil
+}
+
+type destinationError struct {
+	provider, destination string
+	cause                 error
+}
+
+var _ facade.CredentialDestinationError = (*destinationError)(nil)
+
+func (e *destinationError) Error() string {
+	return fmt.Sprintf("omnisdk: credentials for provider %q may not be sent to %q: %v", e.provider, e.destination, e.cause)
+}
+func (e *destinationError) Unwrap() error       { return e.cause }
+func (e *destinationError) Provider() string    { return e.provider }
+func (e *destinationError) Destination() string { return e.destination }

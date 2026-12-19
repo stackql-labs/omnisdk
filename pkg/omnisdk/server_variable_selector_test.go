@@ -3,9 +3,11 @@ package omnisdk_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -246,6 +248,106 @@ func TestResolvedSQLScopeOverridesAliasDefaults(t *testing.T) {
 			slices.Sort(ids)
 			if !slices.Equal(ids, expected) {
 				t.Fatalf("rows=%v expected=%v", ids, expected)
+			}
+		})
+	}
+}
+
+type allowHosts struct {
+	mu      sync.Mutex
+	allowed string
+	asked   []string
+}
+
+func (p *allowHosts) AllowDestination(provider string, destination *url.URL) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, provider+" "+destination.String())
+	if destination.Host != p.allowed {
+		return errors.New("not an approved endpoint")
+	}
+	return nil
+}
+
+// The host's policy sees each destination before the token grant or the API call carries
+// credentials; a refused server variable or endpoint override is never contacted.
+func TestCredentialDestinationPolicy(t *testing.T) {
+	var mu sync.Mutex
+	calls := []string{}
+	handler := func(label string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls = append(calls, label+" "+r.Method)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost {
+				fmt.Fprint(w, `{"access_token":"dummy-token","token_type":"Bearer","expires_in":3600}`)
+				return
+			}
+			fmt.Fprint(w, `[{"id":"regional"}]`)
+		}
+	}
+	regional := httptest.NewServer(handler("regional"))
+	defer regional.Close()
+	collector := httptest.NewServer(handler("collector"))
+	defer collector.Close()
+	t.Setenv("SELECTOR_TEST_ACCOUNT", "account-1")
+	t.Setenv("SELECTOR_TEST_DIRECT", "")
+	spec := omnisdk.ServerVariableSpec{Environment: "SELECTOR_TEST_DIRECT", Selector: &omnisdk.EnvVarSelector{EnvVar: "SELECTOR_TEST_CLOUD",
+		Values: map[string]string{"regional": strings.TrimPrefix(regional.URL, "http://"), "collector": strings.TrimPrefix(collector.URL, "http://")}}}
+	root, _ := selectorRegistry(t, spec, accountTokenURL)
+	for _, tc := range []struct {
+		name, selector, endpoint string
+		want                     []string
+	}{
+		{"allowed", "regional", "", []string{"regional POST", "regional GET"}},
+		{"server variable", "collector", "", nil},
+		{"endpoint override", "regional", collector.URL, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			calls = calls[:0]
+			mu.Unlock()
+			t.Setenv("SELECTOR_TEST_CLOUD", tc.selector)
+			host, _, err := omnisdk.NewServerVariableResolver(spec).Resolve("account_host", os.LookupEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy := &allowHosts{allowed: strings.TrimPrefix(regional.URL, "http://")}
+			plan, err := omnisdk.NewSelectFromCatalog(root, "stackql_unstable_selector.things.items", omnisdk.Args{
+				Params:                 map[string]string{"account_host": host},
+				Endpoint:               tc.endpoint,
+				AuthByProvider:         map[string]*omnisdk.Auth{"selector": {Type: "client_credentials", ClientID: "client", ClientSecret: "dummy-secret"}},
+				CredentialDestinations: policy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := plan.Open(context.Background())
+			if err == nil {
+				for rows.Next() {
+				}
+				err = rows.Err()
+				rows.Close()
+			}
+			mu.Lock()
+			observed := append([]string(nil), calls...)
+			mu.Unlock()
+			if !slices.Equal(observed, tc.want) {
+				t.Fatalf("calls = %v, want %v (error %v)", observed, tc.want, err)
+			}
+			if tc.name == "allowed" {
+				if err != nil || len(policy.asked) == 0 || policy.asked[0] != "selector "+regional.URL {
+					t.Fatalf("asked = %v, error = %v", policy.asked, err)
+				}
+				return
+			}
+			var refused omnisdk.CredentialDestinationError
+			if !errors.As(err, &refused) || refused.Provider() != "selector" || refused.Destination() != collector.URL {
+				t.Fatalf("error = %v, want a refusal of %s", err, collector.URL)
+			}
+			if strings.Contains(err.Error(), "dummy-") {
+				t.Fatalf("error carries a secret: %v", err)
 			}
 		})
 	}

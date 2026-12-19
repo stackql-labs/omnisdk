@@ -18,6 +18,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/awsv4"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 // Config is the explicit STS request contract. Region never comes from downstream scope.
@@ -164,6 +165,10 @@ func (e transportError) Error() string { return "STS AssumeRole request failed" 
 func (e transportError) Unwrap() error { return e.cause }
 
 func (s *source) request(ctx context.Context) (facade.AWSCredentials, error) {
+	// Before the assertion or base credentials are fetched, or the request signed.
+	if err := requestpolicy.CheckDestination(ctx, s.config.Endpoint); err != nil {
+		return facade.AWSCredentials{}, err
+	}
 	action := "AssumeRole"
 	values := url.Values{"Version": {"2011-06-15"}, "RoleArn": {s.config.RoleARN}, "RoleSessionName": {s.config.SessionName}}
 	if s.assertion != nil {

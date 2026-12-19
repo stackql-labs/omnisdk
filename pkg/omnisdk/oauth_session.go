@@ -15,6 +15,7 @@ import (
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 	"github.com/stackql-labs/omnisdk/internal/system_g/secret"
 	"golang.org/x/oauth2"
 )
@@ -131,7 +132,10 @@ func (l *OAuthLogin) Complete(ctx context.Context, callback url.Values) (*OAuthS
 	if callback.Has("error") || len(callback["code"]) != 1 || callback.Get("code") == "" {
 		return nil, errors.New("omnisdk: OAuth authorization did not return a code")
 	}
-	if l.useNativeClient {
+	if err := requestpolicy.CheckDestination(ctx, l.config.Endpoint.TokenURL); err != nil {
+		return nil, err
+	}
+	if l.useNativeClient || requestpolicy.HasCredentialDestinations(ctx) {
 		ctx = context.WithValue(ctx, oauth2.HTTPClient, nativeOAuthHTTPClient(ctx))
 	}
 	token, err := l.config.Exchange(ctx, callback.Get("code"), oauth2.VerifierOption(verifier))
@@ -156,7 +160,12 @@ func (s *OAuthSession) Auth(ctx context.Context) (Auth, error) {
 	if s.token == nil {
 		return Auth{}, errors.New("omnisdk: OAuth session is closed")
 	}
-	if s.useNativeClient {
+	if !s.token.Valid() {
+		if err := requestpolicy.CheckDestination(ctx, s.config.Endpoint.TokenURL); err != nil {
+			return Auth{}, err
+		}
+	}
+	if s.useNativeClient || requestpolicy.HasCredentialDestinations(ctx) {
 		ctx = context.WithValue(ctx, oauth2.HTTPClient, nativeOAuthHTTPClient(ctx))
 	}
 	token, err := s.config.TokenSource(ctx, s.token).Token()

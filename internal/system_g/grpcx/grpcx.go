@@ -67,6 +67,9 @@ func (o *op) Open(ctx context.Context) facade.Records {
 }
 
 func (o *op) run(ctx context.Context, emit func(facade.Record) error) error {
+	if err := requestpolicy.CheckDestination(ctx, "grpc://"+o.req.Target); err != nil {
+		return err
+	}
 	if err := facade.CheckTransport(ctx, "transport/grpc/"+o.req.Target, o.req.Method); err != nil {
 		return err
 	}

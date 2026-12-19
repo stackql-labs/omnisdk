@@ -3,6 +3,7 @@ package httpx
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -84,6 +85,37 @@ func (e *budgetError) Error() string {
 }
 func (e *budgetError) ResponseLimit() int64 { return e.limit }
 func (e *budgetError) RequestURL() string   { return e.url }
+
+// checkRedirects checks every redirect hop against the credential destination policy on ctx:
+// net/http strips only its own short list of headers on a cross-host redirect.
+func checkRedirects(ctx context.Context, client *http.Client) *http.Client {
+	if !requestpolicy.HasCredentialDestinations(ctx) {
+		return client
+	}
+	checked := *client
+	checked.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := requestpolicy.CheckDestination(req.Context(), req.URL.String()); err != nil {
+			return err
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &checked
+}
+
+// refusedDestination drops the url.Error around a refused redirect: its URL may carry secrets.
+func refusedDestination(err error) error {
+	var refused facade.CredentialDestinationError
+	if errors.As(err, &refused) {
+		return refused
+	}
+	return err
+}
 
 // DefaultRequestTimeout bounds a request, including reading its response body.
 const DefaultRequestTimeout = requestpolicy.DefaultTimeout

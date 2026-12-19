@@ -18,6 +18,7 @@ import (
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
 )
 
 var ErrAWSSignInRequired = errors.New("AWS IAM Identity Center sign-in required; run AUTH LOGIN aws INTERACTIVE with the selected SSO profile")
@@ -356,6 +357,9 @@ func (s *AWSSSOSession) post(ctx context.Context, path string, payload any, resu
 
 func (s *AWSSSOSession) do(req *http.Request, result any) error {
 	ctx := req.Context()
+	if err := requestpolicy.CheckDestination(ctx, req.URL.String()); err != nil {
+		return err
+	}
 	if err := facade.CheckTransport(ctx, "transport/http/"+req.URL.Host, req.Method); err != nil {
 		return err
 	}
