@@ -15,7 +15,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"github.com/stackql-labs/omnisdk/pkg/query"
@@ -426,6 +428,191 @@ func TestInListFansOut(t *testing.T) {
 	if want := []string{"ListUsers|us-east-1", "ListUsers|us-west-2"}; !reflect.DeepEqual(made, want) {
 		t.Errorf("calls = %v, want %v", made, want)
 	}
+}
+
+// all is AND as stackql sends it: NOT (NOT a OR NOT b).
+func all(ps ...query.Predicate) query.Predicate {
+	negated := make([]query.Predicate, 0, len(ps))
+	for _, p := range ps {
+		negated = append(negated, query.NewNot(p))
+	}
+	return query.NewNot(query.NewOr(negated...))
+}
+
+// SELECT u.UserName FROM aws.iam.users u
+// WHERE (region = 'us-east-1' AND u.UserName = 'alice') OR (region = 'us-west-2' AND u.UserName = 'bob')
+// Each branch fixes region and UserName together: one GetUser per distinct pair, never every
+// combination, and each request's rows checked against the branches it was sent for.
+func TestOrOfEqualityBranchesSendsEachPair(t *testing.T) {
+	east := func(user string) query.Predicate {
+		return all(regionEq(), query.NewEq(query.NewColumn("u", "UserName"), query.NewLiteral(user)))
+	}
+	west := func(user string) query.Predicate {
+		return all(query.NewEq(query.NewColumn("", "region"), query.NewLiteral("us-west-2")), query.NewEq(query.NewColumn("u", "UserName"), query.NewLiteral(user)))
+	}
+	not := func(user string) query.Predicate {
+		return query.NewCompare(query.Ne, query.NewColumn("u", "UserName"), query.NewLiteral(user))
+	}
+	for _, tc := range []struct {
+		name       string
+		where      query.Predicate
+		sent, rows []string
+		err        string
+	}{
+		{"pairs", query.NewOr(east("alice"), west("bob")),
+			[]string{"us-east-1|alice", "us-west-2|bob"}, []string{"UserName=alice", "UserName=bob"}, ""},
+		{"identical branch", query.NewOr(east("alice"), all(query.NewEq(query.NewColumn("u", "UserName"), query.NewLiteral("alice")), regionEq()), west("bob")),
+			[]string{"us-east-1|alice", "us-west-2|bob"}, []string{"UserName=alice", "UserName=bob"}, ""},
+		{"row two branches match", query.NewOr(east("alice"), all(east("alice"), not("zed"))),
+			[]string{"us-east-1|alice"}, []string{"UserName=alice"}, ""},
+		{"nested", query.NewOr(query.NewOr(east("alice"), all(west("bob"), not("zed"))), east("carol")),
+			[]string{"us-east-1|alice", "us-east-1|carol", "us-west-2|bob"}, []string{"UserName=alice", "UserName=bob", "UserName=carol"}, ""},
+		{"branch condition", query.NewOr(all(east("alice"), not("alice")), west("bob")),
+			[]string{"us-east-1|alice", "us-west-2|bob"}, []string{"UserName=bob"}, ""},
+		// The second branch fixes only region, so the OR stays a filter and nothing supplies region.
+		{"branch that does not fit", query.NewOr(east("alice"), query.NewEq(query.NewColumn("", "region"), query.NewLiteral("us-west-2"))),
+			nil, nil, "unsatisfied required inputs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := mustQuery(t,
+				[]query.Join{query.NewJoin(users("u"), query.Base)},
+				[]query.Predicate{tc.where},
+				[]query.Output{query.NewOutput("UserName", query.NewColumn("u", "UserName"))},
+			)
+			var mu sync.Mutex
+			var sent []string
+			rows, _, err := tryQueryWith(t, q, nil, func(r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, signingRegion(r.Header.Get("Authorization"))+"|"+r.Form.Get("UserName"))
+			})
+			sort.Strings(sent)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) || len(sent) != 0 {
+					t.Fatalf("sent = %v, err = %v; want nothing sent and %q", sent, err, tc.err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(sent, tc.sent) || !reflect.DeepEqual(rows, tc.rows) {
+				t.Fatalf("sent = %v, rows = %v, err = %v; want %v and %v", sent, rows, err, tc.sent, tc.rows)
+			}
+		})
+	}
+}
+
+// SELECT * FROM aws.lambda.functions f
+// WHERE (region = 'us-east-1' AND f.function_name = 'one') OR (region = 'us-west-2' AND f.function_name = 'two')
+// The branches supply function_name, so the star expands to GetFunction's columns, not ListFunctions'.
+func TestOrBranchesChooseTheStarColumns(t *testing.T) {
+	requireCorpus(t)
+	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_aws.lambda.functions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := func(region, name string) query.Predicate {
+		return all(query.NewEq(query.NewColumn("", "region"), query.NewLiteral(region)), query.NewEq(query.NewColumn("f", "function_name"), query.NewLiteral(name)))
+	}
+	q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("f", "aws.lambda.functions"), query.Base)},
+		[]query.Predicate{query.NewOr(pair("us-east-1", "one"), pair("us-west-2", "two"))},
+		[]query.Output{query.NewOutput("", query.NewStar(""))})
+	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"f": tbl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var columns []string
+	for _, p := range res.Graph().Projections() {
+		for _, c := range p.Columns() {
+			columns = append(columns, c.Out())
+		}
+	}
+	if !slices.Contains(columns, "code") || slices.Contains(columns, "function_name") {
+		t.Fatalf("columns = %v, want GetFunction's", columns)
+	}
+}
+
+// The branches' requests share the run's limiter, a caller's cancel stops them, and a failed request
+// ends the run with its error.
+func TestOrBranchRequestsAreBoundedCancellableAndFail(t *testing.T) {
+	run := func(ctx context.Context, tuning omnisdk.Tuning, answer func(id string) error) ([]string, error) {
+		var mu sync.Mutex
+		var requested []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			id := r.URL.Query().Get("id")
+			mu.Lock()
+			requested = append(requested, id)
+			mu.Unlock()
+			if err := answer(id); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprintf(w, `[{"id":%q}]`, id)
+		}))
+		defer srv.Close()
+		widgets, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_widgets.things.widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var branches []query.Predicate
+		for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
+			branches = append(branches, query.NewEq(query.NewColumn("w", "id"), query.NewLiteral(id)))
+		}
+		q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("w", "widgets"), query.Base)},
+			[]query.Predicate{query.NewOr(branches...)}, []query.Output{query.NewOutput("id", query.NewColumn("w", "id"))})
+		res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"w": widgets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pl.Open(ctx)
+		if err == nil {
+			for rows.Next() {
+			}
+			err = errors.Join(rows.Err(), rows.Close())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requested), err
+	}
+	t.Run("bounded", func(t *testing.T) {
+		var active, peak atomic.Int32
+		requested, err := run(t.Context(), omnisdk.Tuning{Parallelism: 2}, func(string) error {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			time.Sleep(20 * time.Millisecond)
+			return nil
+		})
+		if err != nil || len(requested) != 6 || peak.Load() > 2 {
+			t.Fatalf("requested = %v, peak = %d, err = %v; want 6 requests, at most 2 at once", requested, peak.Load(), err)
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		requested, err := run(ctx, omnisdk.Tuning{Parallelism: 1}, func(string) error {
+			cancel()
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		})
+		if (err != nil && !errors.Is(err, context.Canceled)) || len(requested) >= 6 {
+			t.Fatalf("requested = %v, err = %v; want the run stopped before every request", requested, err)
+		}
+	})
+	t.Run("failing child", func(t *testing.T) {
+		_, err := run(t.Context(), omnisdk.Tuning{Parallelism: 2}, func(id string) error {
+			if id == "c" {
+				return errors.New("boom")
+			}
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "500") {
+			t.Fatalf("err = %v, want the failed request's error", err)
+		}
+	})
 }
 
 // SELECT a.UserName AS a, b.UserName AS b FROM aws.iam.users a INNER JOIN aws.iam.users b

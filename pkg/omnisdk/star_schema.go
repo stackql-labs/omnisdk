@@ -28,6 +28,11 @@ func (r *resolver) starColumns(alias string) ([]string, error) {
 	for name, value := range r.readBodies[alias] {
 		available[name] = value
 	}
+	if tuples := r.branches[alias]; len(tuples) > 0 {
+		for name := range tuples[0] {
+			available[name] = true
+		}
+	}
 	for _, input := range r.arrivals[alias] {
 		if !strings.HasPrefix(input.as, "\x00") {
 			available[input.as] = true
