@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 	"github.com/stackql-labs/omnisdk/pkg/query"
@@ -546,4 +551,138 @@ func TestResolveCostsJoinsAndDefersCrossInput(t *testing.T) {
 			}
 		})
 	}
+}
+
+// inSubquery runs SELECT w.id FROM widgets w WHERE w.id IN (SELECT v FROM values): the subquery is a
+// relation joined onto the required id, which is how a host lowers IN (SELECT ...). It returns the
+// rows, the ids requested and the run's error.
+func inSubquery(ctx context.Context, t *testing.T, values []any, tuning omnisdk.Tuning, answer func(id string) error) ([]string, []string, error) {
+	t.Helper()
+	var mu sync.Mutex
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		mu.Lock()
+		requested = append(requested, id)
+		mu.Unlock()
+		if err := answer(id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, `[{"id":%q}]`, id)
+	}))
+	defer srv.Close()
+	rows := make([]omnisdk.Row, 0, len(values))
+	for _, v := range values {
+		rows = append(rows, omnisdk.Row{"v": v})
+	}
+	subquery, err := omnisdk.NewRelation("local.subquery", nil, map[string]omnisdk.ColumnType{"v": {Type: "string"}},
+		func(context.Context, map[string]any) (omnisdk.Rows, error) { return &handleRows{rows: rows}, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	widgets, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_widgets.things.widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := query.New([]query.Join{
+		query.NewJoin(query.NewResource("s", "local.subquery"), query.Base),
+		query.NewJoin(query.NewResource("w", "stackql_unstable_widgets.things.widgets"), query.Inner,
+			query.NewEq(query.NewColumn("w", "id"), query.NewColumn("s", "v"))),
+	}, nil, []query.Output{query.NewOutput("id", query.NewColumn("w", "id"))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": subquery, "w": widgets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning,
+		Relations: map[string]omnisdk.Relation{subquery.Address(): subquery}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	open, err := p.Open(ctx)
+	if err == nil {
+		for open.Next() {
+			got = append(got, fmt.Sprint(open.Row()["id"]))
+		}
+		err = errors.Join(open.Err(), open.Close())
+	}
+	sort.Strings(got)
+	mu.Lock()
+	defer mu.Unlock()
+	sort.Strings(requested)
+	return got, requested, err
+}
+
+// IN (SELECT ...) needs nothing new from the SDK: a relation of the subquery's values joined onto a
+// required parameter sends one request per value it yields, and a null value sends none. The host
+// makes the values distinct (SELECT DISTINCT), since a repeated value is a repeated row of a join.
+func TestInSubqueryRelationFeedsARequiredParameter(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []any
+		want   []string
+	}{
+		{"distinct", []any{"a", "b", "c"}, []string{"a", "b", "c"}},
+		{"null", []any{"a", nil, "b"}, []string{"a", "b"}},
+		{"empty", nil, nil},
+		{"duplicate", []any{"a", "a", "b"}, []string{"a", "a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, requested, err := inSubquery(t.Context(), t, tc.values, omnisdk.Tuning{}, func(string) error { return nil })
+			if err != nil || !reflect.DeepEqual(rows, tc.want) || !reflect.DeepEqual(requested, tc.want) {
+				t.Fatalf("rows = %v, requested = %v, err = %v; want %v for both", rows, requested, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestInSubqueryRequestsAreBoundedCancellableAndFail(t *testing.T) {
+	values := []any{"a", "b", "c", "d", "e", "f"}
+	t.Run("bounded", func(t *testing.T) {
+		var active, peak atomic.Int32
+		_, requested, err := inSubquery(t.Context(), t, values, omnisdk.Tuning{Parallelism: 2}, func(string) error {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for p := peak.Load(); n > p && !peak.CompareAndSwap(p, n); p = peak.Load() {
+			}
+			time.Sleep(20 * time.Millisecond)
+			return nil
+		})
+		if err != nil || len(requested) != len(values) || peak.Load() > 2 {
+			t.Fatalf("requested = %v, peak = %d, err = %v; want %d requests, at most 2 at once", requested, peak.Load(), err, len(values))
+		}
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		defer close(release)
+		_, requested, err := inSubquery(ctx, t, values, omnisdk.Tuning{Parallelism: 1}, func(string) error {
+			cancel()
+			select {
+			case <-release:
+			case <-time.After(time.Second):
+			}
+			return nil
+		})
+		// A caller's cancel ends a cursor without an error (#108), so only the stop is checked.
+		if (err != nil && !errors.Is(err, context.Canceled)) || len(requested) >= len(values) {
+			t.Fatalf("requested = %v, err = %v; want the run stopped before every request", requested, err)
+		}
+	})
+	t.Run("failing child", func(t *testing.T) {
+		_, _, err := inSubquery(t.Context(), t, values, omnisdk.Tuning{Parallelism: 2}, func(id string) error {
+			if id == "c" {
+				return errors.New("boom")
+			}
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "500") {
+			t.Fatalf("err = %v, want the failed request's error", err)
+		}
+	})
 }
