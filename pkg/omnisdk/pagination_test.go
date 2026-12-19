@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -758,6 +759,60 @@ func TestDroppedRowsCancelTheRun(t *testing.T) {
 			t.Fatal("the run outlived its dropped cursor")
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+}
+
+// A caller that cancels its own read did not get every row: the cursor reports the cancellation,
+// where a stop the run makes for itself, at its row limit, is not an error.
+func TestCancelledReadIsAnError(t *testing.T) {
+	inFlight := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") == "limited" {
+			fmt.Fprint(w, `[{"id":"a"},{"id":"b"}]`)
+			return
+		}
+		inFlight <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	open := func(ctx context.Context, id string, limit int) omnisdk.Rows {
+		g, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("w", "stackql_unstable_widgets.things.widgets", map[string]string{"id": id})}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: omnisdk.Tuning{Limit: limit}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := pl.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	rows := open(ctx, "pending", 0)
+	defer rows.Close()
+	go func() {
+		<-inFlight
+		cancel()
+	}()
+	if rows.Next() {
+		t.Fatal("a cancelled read emitted a row")
+	}
+	if err := rows.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: err = %v, want %v", err, context.Canceled)
+	}
+
+	limited := open(t.Context(), "limited", 1)
+	defer limited.Close()
+	n := 0
+	for limited.Next() {
+		n++
+	}
+	if err := limited.Err(); n != 1 || err != nil {
+		t.Fatalf("limited: %d rows, err = %v; want 1 row and no error", n, err)
 	}
 }
 
