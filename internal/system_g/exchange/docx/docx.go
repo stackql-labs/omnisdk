@@ -1032,7 +1032,14 @@ func continuation(p aot.Pagination) (httpx.Continuation, bool) {
 		return httpx.Continuation{Kind: httpx.ContPageNumber, NextTokenPath: respKey,
 			TerminatorPath: terminator, TokenParam: reqKey, TokenInBody: strings.EqualFold(reqLoc, "body")}, true
 	}
+	// A header other than Link, sent back at a placed request token, carries a bare token.
+	bareHeader := reqKey != "" && respKey != "" && !strings.EqualFold(respKey, "Link") && p.Algorithm() != "link_header_next" &&
+		(strings.EqualFold(reqLoc, "header") || strings.EqualFold(reqLoc, "query") || strings.EqualFold(reqLoc, "body"))
 	switch {
+	case strings.EqualFold(respLoc, "header") && bareHeader:
+		return httpx.Continuation{Kind: httpx.ContPaginate, NextTokenPath: respKey, TokenFromHeader: true, TokenParam: reqKey,
+			TokenEncoding: p.RequestTokenEncoding(), TokenInBody: strings.EqualFold(reqLoc, "body"),
+			TokenInHeader: strings.EqualFold(reqLoc, "header")}, true
 	case strings.EqualFold(respLoc, "header"):
 		return httpx.Continuation{Kind: httpx.ContLink, LinkHeader: respKey}, true
 	case respKey == "":
