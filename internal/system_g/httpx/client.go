@@ -3,6 +3,8 @@ package httpx
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +24,7 @@ import (
 
 type clientKey struct{}
 type pageLimitKey struct{}
+type maxResponseBytesKey struct{}
 
 // WithPageLimit caps successful pages per resource read. Zero or negative is
 // unlimited; retries and polling attempts are separate policies.
@@ -38,6 +41,49 @@ func WithinPageLimit(ctx context.Context, fetched int) bool {
 	limit := PageLimit(ctx)
 	return limit <= 0 || fetched < limit
 }
+
+// WithMaxResponseBytes caps each response body, after decompression. Zero or
+// negative is unlimited.
+func WithMaxResponseBytes(ctx context.Context, limit int64) context.Context {
+	return context.WithValue(ctx, maxResponseBytesKey{}, limit)
+}
+
+func MaxResponseBytes(ctx context.Context) int64 {
+	limit, _ := ctx.Value(maxResponseBytesKey{}).(int64)
+	return limit
+}
+
+// readBody reads a response body within the budget on ctx; over it, nothing is returned.
+func readBody(ctx context.Context, resp *http.Response, rawURL string) ([]byte, error) {
+	limit := MaxResponseBytes(ctx)
+	if limit <= 0 {
+		return io.ReadAll(resp.Body)
+	}
+	if resp.ContentLength > limit {
+		return nil, &budgetError{url: rawURL, limit: limit}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, &budgetError{url: rawURL, limit: limit}
+	}
+	return body, nil
+}
+
+type budgetError struct {
+	url   string
+	limit int64
+}
+
+var _ facade.ResponseBudgetError = (*budgetError)(nil)
+
+func (e *budgetError) Error() string {
+	return fmt.Sprintf("httpx: response from %s exceeds the %d byte response budget", e.url, e.limit)
+}
+func (e *budgetError) ResponseLimit() int64 { return e.limit }
+func (e *budgetError) RequestURL() string   { return e.url }
 
 // DefaultRequestTimeout bounds a request, including reading its response body.
 const DefaultRequestTimeout = requestpolicy.DefaultTimeout

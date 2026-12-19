@@ -419,7 +419,7 @@ func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := readBody(ctx, resp, URL(rec))
 	if err != nil {
 		return 0, nil, resp.Header, err
 	}

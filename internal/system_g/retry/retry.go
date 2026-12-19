@@ -46,7 +46,8 @@ type Governor interface {
 type statusClassifier struct{ transient map[int]bool }
 
 // NewStatusClassifier treats a transport error, or any of the given statuses, as transient.
-// Cancellation and exceeded deadlines are terminal: retrying must not defeat the timeout.
+// Cancellation and exceeded deadlines are terminal: retrying must not defeat the timeout. An
+// over-budget response is terminal too: a retry reads the same body.
 func NewStatusClassifier(statuses ...int) Classifier {
 	m := make(map[int]bool, len(statuses))
 	for _, s := range statuses {
@@ -56,7 +57,8 @@ func NewStatusClassifier(statuses ...int) Classifier {
 }
 
 func (c statusClassifier) Transient(a facade.Attempt) bool {
-	if errors.Is(a.Err, context.DeadlineExceeded) || errors.Is(a.Err, context.Canceled) {
+	var budget facade.ResponseBudgetError
+	if errors.Is(a.Err, context.DeadlineExceeded) || errors.Is(a.Err, context.Canceled) || errors.As(a.Err, &budget) {
 		return false
 	}
 	if a.Err != nil {

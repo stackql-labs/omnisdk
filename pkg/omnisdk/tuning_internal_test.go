@@ -34,6 +34,33 @@ func TestProviderPageLimitInheritanceAndIsolation(t *testing.T) {
 	}
 }
 
+func TestProviderMaxResponseBytesInheritanceAndIsolation(t *testing.T) {
+	policies := newProviderPolicies(Args{
+		Tuning: Tuning{MaxResponseBytes: 1 << 20},
+		TuningByProvider: map[string]ProviderTuning{
+			"limited":                  {MaxResponseBytes: 512},
+			"unlimited":                {MaxResponseBytes: -1},
+			"inherited":                {},
+			"stackql_unstable_limited": {MaxResponseBytes: 1024},
+		},
+		ProviderAliases: map[string]ProviderBinding{
+			"tight": {Provider: "limited", Tenancy: "tight", Tuning: ProviderTuning{MaxResponseBytes: 256}},
+			"plain": {Provider: "limited", Tenancy: "plain"},
+		},
+	})
+	for provider, want := range map[string]int64{
+		"limited": 1024, "unlimited": -1, "inherited": 1 << 20, "other": 1 << 20,
+		scopeName("limited", "tight"): 256, scopeName("limited", "plain"): 1024,
+	} {
+		for range 2 {
+			ctx := policies.ForProvider(context.Background(), provider)
+			if got := httpx.MaxResponseBytes(ctx); got != want {
+				t.Errorf("%q: limit=%d want=%d", provider, got, want)
+			}
+		}
+	}
+}
+
 func TestTenancyTotalAdmissionSpansHosts(t *testing.T) {
 	args := Args{ProviderAliases: map[string]ProviderBinding{"one": {Provider: "demo", Tenancy: "one", Tuning: ProviderTuning{MaxConcurrent: 1}}, "two": {Provider: "demo", Tenancy: "two", Tuning: ProviderTuning{MaxConcurrent: 1}}}}
 	policies := newProviderPolicies(args)
@@ -68,14 +95,14 @@ func TestTenancyTotalAdmissionSpansHosts(t *testing.T) {
 }
 
 func TestProviderTuningJSONBinding(t *testing.T) {
-	const input = `{"provider":"aws","tenancy":"stackql-account","tuning":{"max_concurrent":4,"max_per_host":4,"page_limit":2,"request_timeout":1000000000,"retry_tries":3,"retry_rate":2.5}}`
+	const input = `{"provider":"aws","tenancy":"stackql-account","tuning":{"max_concurrent":4,"max_per_host":4,"page_limit":2,"max_response_bytes":4096,"request_timeout":1000000000,"retry_tries":3,"retry_rate":2.5}}`
 	var binding ProviderBinding
 	decoder := json.NewDecoder(strings.NewReader(input))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&binding); err != nil {
 		t.Fatal(err)
 	}
-	want := ProviderTuning{MaxConcurrent: 4, MaxPerHost: 4, PageLimit: 2, RequestTimeout: time.Second, RetryTries: 3, RetryRate: 2.5}
+	want := ProviderTuning{MaxConcurrent: 4, MaxPerHost: 4, PageLimit: 2, MaxResponseBytes: 4096, RequestTimeout: time.Second, RetryTries: 3, RetryRate: 2.5}
 	if binding.Tuning != want {
 		t.Fatalf("got %+v, want %+v", binding.Tuning, want)
 	}
@@ -83,7 +110,7 @@ func TestProviderTuningJSONBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"max_concurrent", "max_per_host", "page_limit", "request_timeout", "retry_tries", "retry_rate"} {
+	for _, key := range []string{"max_concurrent", "max_per_host", "page_limit", "max_response_bytes", "request_timeout", "retry_tries", "retry_rate"} {
 		if !strings.Contains(string(encoded), `"`+key+`":`) {
 			t.Errorf("missing JSON field %s in %s", key, encoded)
 		}

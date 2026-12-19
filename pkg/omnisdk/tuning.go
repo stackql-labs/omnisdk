@@ -26,6 +26,8 @@ type ProviderTuning struct {
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
 	// PageLimit inherits when zero; negative explicitly removes a global cap.
 	PageLimit int `json:"page_limit,omitempty"`
+	// MaxResponseBytes inherits when zero; negative explicitly removes a global cap.
+	MaxResponseBytes int64 `json:"max_response_bytes,omitempty"`
 	// ProxyPort replaces the port on the proxy selected by the HTTP transport.
 	// Zero inherits; -1 uses the transport's original proxy port.
 	ProxyPort int `json:"proxy_port,omitempty"`
@@ -75,11 +77,12 @@ func (o providerOperator) Open(ctx context.Context) facade.Records {
 }
 
 type providerPolicy struct {
-	pageLimit  int
-	proxy      *httpx.ProxyPort
-	timeout    time.Duration
-	retry      facade.RetryPolicy
-	admissions facade.Admissions
+	pageLimit        int
+	maxResponseBytes int64
+	proxy            *httpx.ProxyPort
+	timeout          time.Duration
+	retry            facade.RetryPolicy
+	admissions       facade.Admissions
 }
 
 type providerPolicies struct {
@@ -125,6 +128,9 @@ func (p *providerPolicies) ForProvider(ctx context.Context, name string) context
 		if o.PageLimit != 0 {
 			t.PageLimit = o.PageLimit
 		}
+		if o.MaxResponseBytes != 0 {
+			t.MaxResponseBytes = o.MaxResponseBytes
+		}
 		if o.RetryTries != 0 {
 			t.RetryTries = o.RetryTries
 		}
@@ -134,7 +140,7 @@ func (p *providerPolicies) ForProvider(ctx context.Context, name string) context
 		if o.MaxPerHost != 0 {
 			t.MaxPerHost = o.MaxPerHost
 		}
-		policy = providerPolicy{timeout: t.RequestTimeout, pageLimit: t.PageLimit,
+		policy = providerPolicy{timeout: t.RequestTimeout, pageLimit: t.PageLimit, maxResponseBytes: t.MaxResponseBytes,
 			proxy: httpx.NewProxyPort(o.ProxyPort),
 			retry: retry.New(retry.Config{
 				Tries:    orInt(t.RetryTries, 4),
@@ -155,6 +161,7 @@ func (p *providerPolicies) ForProvider(ctx context.Context, name string) context
 	p.mu.Unlock()
 	ctx = httpx.WithRequestTimeout(ctx, policy.timeout)
 	ctx = httpx.WithPageLimit(ctx, policy.pageLimit)
+	ctx = httpx.WithMaxResponseBytes(ctx, policy.maxResponseBytes)
 	ctx = httpx.WithProxyPort(ctx, policy.proxy)
 	ctx = retry.WithPolicy(ctx, policy.retry)
 	return admit.WithAdmissions(ctx, policy.admissions)
@@ -169,6 +176,9 @@ func mergeProviderTuning(base, override ProviderTuning) ProviderTuning {
 	}
 	if override.PageLimit != 0 {
 		base.PageLimit = override.PageLimit
+	}
+	if override.MaxResponseBytes != 0 {
+		base.MaxResponseBytes = override.MaxResponseBytes
 	}
 	if override.ProxyPort != 0 {
 		base.ProxyPort = override.ProxyPort
