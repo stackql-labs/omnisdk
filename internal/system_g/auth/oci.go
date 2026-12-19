@@ -20,14 +20,13 @@ import (
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/secret"
 )
 
 func ociMethod(cfg AuthStruct) (Method, error) {
 	value := func(literal, variable string) string {
-		if variable != "" {
-			return os.Getenv(variable)
-		}
-		return literal
+		v, _ := ociSource(literal, variable).Resolve()
+		return v
 	}
 	tenancy, user, fp := value(cfg.TenancyOCID, cfg.TenancyOCIDEnvVar), value(cfg.UserOCID, cfg.UserOCIDEnvVar), value(cfg.Fingerprint, cfg.FingerprintEnvVar)
 	key, pass := value(cfg.PrivateKey, cfg.PrivateKeyEnvVar), value(cfg.Passphrase, cfg.PassphraseEnvVar)
@@ -39,14 +38,7 @@ func ociMethod(cfg AuthStruct) (Method, error) {
 		}
 		key = string(b)
 	}
-	rawSpecified := false
-	for _, field := range []string{cfg.TenancyOCID, cfg.TenancyOCIDEnvVar, cfg.UserOCID, cfg.UserOCIDEnvVar, cfg.Fingerprint, cfg.FingerprintEnvVar, cfg.PrivateKey, cfg.PrivateKeyEnvVar, cfg.PrivateKeyPath, cfg.PrivateKeyPathEnvVar} {
-		if field != "" {
-			rawSpecified = true
-			break
-		}
-	}
-	if !rawSpecified {
+	if !ociRawSpecified(cfg) {
 		file := cfg.ConfigFilePath
 		if file == "" {
 			file = "~/.oci/config"
@@ -198,4 +190,37 @@ func (s ociSigner) Apply(in facade.Page) (facade.Record, error) {
 	}
 	header.Set("Authorization", fmt.Sprintf("Signature version=\"1\",keyId=%q,algorithm=\"rsa-sha256\",headers=%q,signature=%q", s.keyID, strings.Join(names, " "), base64.StdEncoding.EncodeToString(signature)))
 	return httpx.NewRequestRecord(method, u.String(), header, body), nil
+}
+
+// ociSource is an OCI credential: the named variable when one is named, else the literal.
+func ociSource(literal, variable string) secret.Source {
+	if variable != "" {
+		return secret.Env(variable)
+	}
+	return secret.Literal(literal)
+}
+
+// ociRawSpecified reports whether any raw credential is configured; if none is, the config file applies.
+func ociRawSpecified(cfg AuthStruct) bool {
+	for _, field := range []string{cfg.TenancyOCID, cfg.TenancyOCIDEnvVar, cfg.UserOCID, cfg.UserOCIDEnvVar, cfg.Fingerprint, cfg.FingerprintEnvVar, cfg.PrivateKey, cfg.PrivateKeyEnvVar, cfg.PrivateKeyPath, cfg.PrivateKeyPathEnvVar} {
+		if field != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ociInputs are the raw credentials; with none configured the config file applies, which is ambient.
+func ociInputs(cfg AuthStruct) []input {
+	if !ociRawSpecified(cfg) {
+		return nil
+	}
+	in := func(key, literal, variable string) input {
+		return input{def(variable, key), []secret.Source{ociSource(literal, variable)}}
+	}
+	key := in("private_key", cfg.PrivateKey, cfg.PrivateKeyEnvVar)
+	key.name = def(cfg.PrivateKeyEnvVar, def(cfg.PrivateKeyPathEnvVar, "private_key"))
+	key.src = append(key.src, ociSource(cfg.PrivateKeyPath, cfg.PrivateKeyPathEnvVar))
+	return []input{in("tenancy_ocid", cfg.TenancyOCID, cfg.TenancyOCIDEnvVar), in("user_ocid", cfg.UserOCID, cfg.UserOCIDEnvVar),
+		in("fingerprint", cfg.Fingerprint, cfg.FingerprintEnvVar), key}
 }

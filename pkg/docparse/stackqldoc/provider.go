@@ -148,6 +148,9 @@ type authConfig struct {
 	ApplicationSecretEnvVar string `yaml:"application_secret_env_var"`
 	ConsumerKeyEnvVar       string `yaml:"consumer_key_env_var"`
 	TimeURL                 string `yaml:"time_url"`
+
+	Alternatives []*authConfig `yaml:"alternatives"`
+	Selection    string        `yaml:"selection"`
 }
 
 func (a *authConfig) defaults() *aot.AuthDefaults {
@@ -158,11 +161,38 @@ func (a *authConfig) defaults() *aot.AuthDefaults {
 		CredentialsEnvVar: a.CredentialsEnvVar, UsernameEnvVar: a.UsernameVar, PasswordEnvVar: a.PasswordVar,
 		ClientIDEnvVar: a.ClientIDEnvVar, ClientSecretEnvVar: a.ClientSecretEnvVar,
 		TokenURL: strings.TrimSpace(a.TokenURL), TokenURLVariables: declaredAuthVariables(a.Variables), Scopes: a.Scopes, GrantType: a.GrantType,
-		Successor: a.Successor.defaults(), ApplicationKeyEnvVar: a.ApplicationKeyEnvVar, ApplicationSecretEnvVar: a.ApplicationSecretEnvVar, ConsumerKeyEnvVar: a.ConsumerKeyEnvVar, TimeURL: strings.TrimSpace(a.TimeURL)}
+		Successor: a.Successor.defaults(), ApplicationKeyEnvVar: a.ApplicationKeyEnvVar, ApplicationSecretEnvVar: a.ApplicationSecretEnvVar, ConsumerKeyEnvVar: a.ConsumerKeyEnvVar, TimeURL: strings.TrimSpace(a.TimeURL),
+		Alternatives: alternativeDefaults(a.alternatives()), Selection: strings.TrimSpace(a.Selection)}
+}
+
+// alternatives are the declared alternatives, an empty entry dropped.
+func (a *authConfig) alternatives() []*authConfig {
+	var out []*authConfig
+	for _, alt := range a.Alternatives {
+		if alt != nil {
+			out = append(out, alt)
+		}
+	}
+	return out
+}
+
+func alternativeDefaults(alts []*authConfig) []aot.AuthDefaults {
+	var out []aot.AuthDefaults
+	for _, alt := range alts {
+		out = append(out, *alt.defaults())
+	}
+	return out
 }
 
 // AuthDefaults are the document's auth settings beyond its scheme.
 func (p *provider) AuthDefaults() aot.AuthDefaults { return *p.doc.Config.Auth.defaults() }
+
+// WithAuthAlternative is the provider with its i-th declared alternative as its auth.
+func (p *provider) WithAuthAlternative(i int) aot.Provider {
+	q := *p
+	q.doc.Config.Auth = p.doc.Config.Auth.alternatives()[i]
+	return &q
+}
 
 func (p *provider) Credentials() aot.CredentialSource {
 	return credentials{keyID: p.doc.Config.Auth.KeyIDEnvVar, secret: p.doc.Config.Auth.CredentialsEnvVar}

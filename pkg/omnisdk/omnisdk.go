@@ -1444,6 +1444,20 @@ func DocServices(dir, provider string, opts ...stackqldoc.Option) ([]DocService,
 	return out, nil
 }
 
+// DocAuth is the auth method a provider document selects with no caller credential: its declared
+// type, or the first alternative whose credentials are complete. A kind, never a value.
+func DocAuth(dir, provider string, opts ...stackqldoc.Option) (string, error) {
+	c, err := openDocs(dir, provider, opts...)
+	if err != nil {
+		return "", err
+	}
+	p, err := selectAuth(Args{}, c.Provider())
+	if err != nil {
+		return "", err
+	}
+	return p.Security().Name(), nil
+}
+
 // DocResources lists every declared resource, including those without a runnable SELECT.
 func DocResources(dir, provider, service string, opts ...stackqldoc.Option) ([]string, error) {
 	c, err := openDocs(dir, provider, opts...)
@@ -1681,6 +1695,10 @@ func providerOptions(args Args, p aot.Provider) ([]docx.Option, error) {
 		return docOptions(args, nil, false)
 	}
 	args = args.forProvider(p)
+	p, err := selectAuth(args, p)
+	if err != nil {
+		return nil, err
+	}
 	sec := p.Security()
 	cfg := effectiveAuth(args, p)
 	var opts []docx.Option
@@ -1742,6 +1760,49 @@ func providerOptions(args Args, p aot.Provider) ([]docx.Option, error) {
 		}))
 	}
 	return opts, nil
+}
+
+// selectAuth is p with the first of its declared auth methods whose credentials are complete as its
+// auth. A caller's credential replaces the declaration, and a document without alternatives has one
+// method, so neither is classified. A partial method is an error, never skipped.
+func selectAuth(args Args, p aot.Provider) (aot.Provider, error) {
+	c, configured := p.(aot.AuthConfigured)
+	alt, alternatives := p.(aot.AuthAlternative)
+	if args.cred != nil || !configured || !alternatives {
+		return p, nil
+	}
+	d := c.AuthDefaults()
+	if len(d.Alternatives) == 0 {
+		return p, nil
+	}
+	var complete, looked []string
+	first := -1
+	for i, m := range append([]aot.AuthDefaults{d}, d.Alternatives...) {
+		var cfg auth.AuthStruct
+		overlay(&cfg, &m)
+		cfg.Type = m.Type
+		found, missing := auth.Inputs(cfg)
+		switch {
+		case len(missing) == 0:
+			complete = append(complete, m.Type)
+			if first < 0 {
+				first = i
+			}
+		case len(found) > 0:
+			return nil, fmt.Errorf("omnisdk: %s %s credentials are incomplete: %s not set", p.Name(), m.Type, strings.Join(missing, ", "))
+		default:
+			looked = append(looked, m.Type+" ("+strings.Join(missing, ", ")+")")
+		}
+	}
+	switch {
+	case len(complete) == 0:
+		return nil, fmt.Errorf("omnisdk: %s has no complete credentials; looked for %s", p.Name(), strings.Join(looked, "; "))
+	case len(complete) > 1 && strings.EqualFold(d.Selection, "exclusive"):
+		return nil, fmt.Errorf("omnisdk: %s takes one auth method, but credentials for %s are all set", p.Name(), strings.Join(complete, ", "))
+	case first == 0:
+		return p, nil
+	}
+	return alt.WithAuthAlternative(first - 1), nil
 }
 
 // forProvider is args resolved for a document's provider.

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
@@ -90,5 +91,31 @@ func TestSigV4NotFromConfigButWrappable(t *testing.T) {
 	m := FromTransform(KindSigV4, headerT{name: "Authorization", value: "AWS4-..."})
 	if m.Kind() != KindSigV4 || m.RequestTransform() == nil {
 		t.Fatalf("wrapped sigv4 wrong: %+v", m)
+	}
+}
+
+// Inputs names, never shows, the credentials a kind requires: by the variable looked for, else the key.
+func TestInputsNameTheCredentialsEachKindRequires(t *testing.T) {
+	t.Setenv("IN_SET", "value")
+	t.Setenv("IN_UNSET", "")
+	for _, tc := range []struct {
+		name           string
+		cfg            AuthStruct
+		found, missing string
+	}{
+		{"bearer", AuthStruct{Type: "bearer", CredentialsEnvVar: "IN_SET"}, "IN_SET", ""},
+		{"basic half set", AuthStruct{Type: "basic", UsernameEnvVar: "IN_SET", PasswordEnvVar: "IN_UNSET"}, "IN_SET", "IN_UNSET"},
+		{"basic as an encoded credential", AuthStruct{Type: "basic", Credentials: "dTpw"}, "credentials", ""},
+		{"oauth2", AuthStruct{Type: "oauth2", ClientID: "id", ClientSecretEnvVar: "IN_UNSET"}, "client_id", "IN_UNSET"},
+		{"ovh", AuthStruct{Type: "ovh_signing_v1", ApplicationKeyEnvVar: "IN_SET"}, "IN_SET", "application_secret consumer_key"},
+		{"oci raw", AuthStruct{Type: "oci_signing_v1", TenancyOCIDEnvVar: "IN_SET", UserOCID: "u", FingerprintEnvVar: "IN_UNSET", PrivateKeyPath: "/k.pem"},
+			"IN_SET user_ocid private_key", "IN_UNSET"},
+		{"oci config file", AuthStruct{Type: "oci_signing_v1", ConfigFilePath: "/oci/config"}, "", ""},
+		{"ambient", AuthStruct{Type: "aws_signing_v4"}, "", ""},
+	} {
+		found, missing := Inputs(tc.cfg)
+		if strings.Join(found, " ") != tc.found || strings.Join(missing, " ") != tc.missing {
+			t.Errorf("%s: found %v missing %v, want %q and %q", tc.name, found, missing, tc.found, tc.missing)
+		}
 	}
 }

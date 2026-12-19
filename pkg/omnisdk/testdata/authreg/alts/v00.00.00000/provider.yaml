@@ -1,0 +1,27 @@
+id: alts
+name: alts
+version: v00.00.00000
+providerServices:
+  things:
+    id: things:v00.00.00000
+    name: things
+    preferred: true
+    service:
+      $ref: alts/v00.00.00000/services/things.yaml
+config:
+  auth:
+    type: oauth2
+    grant_type: client_credentials
+    client_id_env_var: TEST_ALTS_CLIENT_ID
+    client_secret_env_var: TEST_ALTS_CLIENT_SECRET
+    token_url: https://auth.example.com/oauth/token
+    alternatives:
+      - type: bearer
+        credentialsenvvar: TEST_ALTS_TOKEN
+      - type: basic
+        username_var: TEST_ALTS_USER
+        password_var: TEST_ALTS_PASS
+      - type: ovh_signing_v1
+        application_key_env_var: TEST_ALTS_OVH_AK
+        application_secret_env_var: TEST_ALTS_OVH_AS
+        consumer_key_env_var: TEST_ALTS_OVH_CK
