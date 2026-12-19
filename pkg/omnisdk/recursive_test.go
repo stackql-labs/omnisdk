@@ -5,15 +5,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"reflect"
 	"runtime"
 	"runtime/metrics"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/pkg/omnisdk"
 )
 
@@ -211,6 +217,261 @@ func TestRecursiveFailurePreventsMaterializedMainOpen(t *testing.T) {
 	}
 	if _, err := plan.Open(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("got %v, want %v", err, failure)
+	}
+}
+
+// requestingValues makes one request attempt, as the transport gate sees it, before returning ids.
+func requestingValues(sent *atomic.Int32, ids ...string) omnisdk.Plan {
+	return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
+		if err := facade.CheckTransport(ctx, "transport/http/test", http.MethodGet); err != nil {
+			return nil, err
+		}
+		sent.Add(1)
+		return recursiveValues(ids...).Open(ctx)
+	})
+}
+
+func recursiveIDs(ctx context.Context, p omnisdk.Plan) ([]string, error) {
+	rows, err := p.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		ids = append(ids, fmt.Sprint(rows.Row()["id"]))
+	}
+	return ids, rows.Err()
+}
+
+func TestRecursiveRejectsNegativeBudgets(t *testing.T) {
+	for _, options := range []omnisdk.RecursiveOptions{
+		{MaxIterations: 1, MaxRows: 1, MaxRequests: -1}, {MaxIterations: 1, MaxRows: 1, MaxDuration: -time.Second},
+	} {
+		if _, err := omnisdk.NewRecursivePlan(recursiveValues(), func(context.Context, []omnisdk.Row) (omnisdk.Plan, error) {
+			return recursiveValues(), nil
+		}, options, nil); err == nil {
+			t.Errorf("%+v accepted", options)
+		}
+	}
+}
+
+func TestRecursiveRequestLimitCountsRetriesAndPagesNotTheMainQuery(t *testing.T) {
+	for _, tc := range []struct {
+		limit int
+		want  string
+	}{{4, ""}, {3, "recursive request limit 3 exceeded"}} {
+		t.Run(strconv.Itoa(tc.limit), func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					http.Error(w, "busy", http.StatusServiceUnavailable)
+					return
+				}
+				page := r.URL.Query().Get("page")
+				if page == "" {
+					page = "1"
+				}
+				fmt.Fprintf(w, `{"items":[{"id":"%s"}],"result_info":{"page":%s,"total_pages":3}}`, page, page)
+			}))
+			defer srv.Close()
+			pages := func() omnisdk.Plan {
+				g, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("n", "stackql_unstable_numbered.things.items", nil)}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+					Endpoint: srv.URL, Tuning: omnisdk.Tuning{Timeout: 5 * time.Second, RetryTries: 2},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			// The anchor's first attempt is retried, then it reads three pages: four requests.
+			source, err := omnisdk.NewRecursivePlan(pages(), func(context.Context, []omnisdk.Row) (omnisdk.Plan, error) {
+				return recursiveValues(), nil
+			}, omnisdk.RecursiveOptions{MaxIterations: 2, MaxRows: 10, MaxRequests: tc.limit}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mainPages, mainOpened := pages(), false
+			plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{
+				Address: "test.cte", Columns: map[string]omnisdk.ColumnType{"id": {Type: "string"}}, Materialize: true,
+			}, func(relation omnisdk.Relation) (omnisdk.Plan, error) {
+				return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
+					mainOpened = true
+					if _, err := recursiveIDs(ctx, mainPages); err != nil {
+						return nil, err
+					}
+					return relation.Open(ctx, nil)
+				}), nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, err := recursiveIDs(t.Context(), plan)
+			if tc.want == "" {
+				if err != nil || !reflect.DeepEqual(ids, []string{"1", "2", "3"}) || calls.Load() != 7 {
+					t.Fatalf("ids = %v, err = %v, requests = %d; want 3 rows, 4 recursive and 3 main requests", ids, err, calls.Load())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || calls.Load() != 3 || mainOpened {
+				t.Fatalf("err = %v, requests = %d, main opened = %t; want %q after 3 requests", err, calls.Load(), mainOpened, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecursiveRequestLimitIsSharedByParallelSteps(t *testing.T) {
+	for _, tc := range []struct {
+		limit int
+		want  string
+	}{{5, ""}, {4, "recursive request limit 4 exceeded"}} {
+		t.Run(strconv.Itoa(tc.limit), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			var sent, active atomic.Int32
+			release := make(chan struct{})
+			if tc.want == "" {
+				close(release)
+			}
+			// Over the limit, two leaves hold their requests open until the third is refused.
+			leaf := recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
+				if err := facade.CheckTransport(ctx, "transport/http/test", http.MethodGet); err != nil {
+					return nil, err
+				}
+				sent.Add(1)
+				active.Add(1)
+				defer active.Add(-1)
+				select {
+				case <-release:
+					return recursiveValues().Open(ctx)
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			})
+			p, err := omnisdk.NewRecursivePlan(requestingValues(&sent, "root"),
+				func(_ context.Context, frontier []omnisdk.Row) (omnisdk.Plan, error) {
+					if frontier[0]["id"] == "root" {
+						return requestingValues(&sent, "a", "b", "c"), nil
+					}
+					return leaf, nil
+				}, omnisdk.RecursiveOptions{MaxIterations: 5, MaxRows: 10, PerRow: true, Parallelism: 3, MaxRequests: tc.limit}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, err := recursiveIDs(ctx, p)
+			if active.Load() != 0 {
+				t.Fatalf("%d steps still running after the cursor ended", active.Load())
+			}
+			if tc.want == "" {
+				if err != nil || len(ids) != 4 || sent.Load() != 5 {
+					t.Fatalf("ids = %v, err = %v, requests = %d", ids, err, sent.Load())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) || sent.Load() > int32(tc.limit) {
+				t.Fatalf("err = %v, requests = %d; want %q", err, sent.Load(), tc.want)
+			}
+		})
+	}
+}
+
+func TestRecursiveRequestLimitCancelsWorkInProgress(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var sent atomic.Int32
+	p, err := omnisdk.NewRecursivePlan(requestingValues(&sent, "root"),
+		func(context.Context, []omnisdk.Row) (omnisdk.Plan, error) {
+			return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
+				if err := facade.CheckTransport(ctx, "transport/http/test", http.MethodGet); err != nil {
+					return nil, err
+				}
+				refused := facade.CheckTransport(ctx, "transport/http/test", http.MethodGet)
+				<-ctx.Done() // the first request is still in flight
+				return nil, errors.Join(refused, ctx.Err())
+			}), nil
+		}, omnisdk.RecursiveOptions{MaxIterations: 5, MaxRows: 10, MaxRequests: 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = recursiveIDs(ctx, p)
+	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "recursive request limit 2 exceeded") {
+		t.Fatalf("err = %v, caller context = %v; want the limit error without waiting for the caller", err, ctx.Err())
+	}
+}
+
+func TestRecursiveDurationLimit(t *testing.T) {
+	for _, tc := range []struct {
+		limit time.Duration
+		want  string
+	}{{3*time.Second + time.Millisecond, ""}, {3*time.Second - time.Millisecond, "recursive duration limit 2.999s exceeded"}} {
+		t.Run(tc.limit.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var active atomic.Int32
+				// Each of the three steps takes a second.
+				p, err := omnisdk.NewRecursivePlan(recursiveValues("0"),
+					func(ctx context.Context, frontier []omnisdk.Row) (omnisdk.Plan, error) {
+						active.Add(1)
+						defer active.Add(-1)
+						select {
+						case <-time.After(time.Second):
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+						depth, _ := strconv.Atoi(frontier[0]["id"].(string))
+						if depth == 2 {
+							return recursiveValues(), nil
+						}
+						return recursiveValues(strconv.Itoa(depth + 1)), nil
+					}, omnisdk.RecursiveOptions{MaxIterations: 10, MaxRows: 10, MaxDuration: tc.limit}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids, err := recursiveIDs(t.Context(), p)
+				if active.Load() != 0 || !reflect.DeepEqual(ids, []string{"0", "1", "2"}) {
+					t.Fatalf("ids = %v, %d steps still running", ids, active.Load())
+				}
+				if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestRecursiveCycleUnderRequestLimit(t *testing.T) {
+	for _, union := range []bool{true, false} {
+		t.Run(fmt.Sprintf("union=%t", union), func(t *testing.T) {
+			var sent atomic.Int32
+			var distinct func(omnisdk.Row) (string, error)
+			if union {
+				distinct = func(row omnisdk.Row) (string, error) { return row["id"].(string), nil }
+			}
+			p, err := omnisdk.NewRecursivePlan(requestingValues(&sent, "a"),
+				func(_ context.Context, frontier []omnisdk.Row) (omnisdk.Plan, error) {
+					if frontier[0]["id"] == "a" {
+						return requestingValues(&sent, "b"), nil
+					}
+					return requestingValues(&sent, "a"), nil
+				}, omnisdk.RecursiveOptions{MaxIterations: 100, MaxRows: 100, MaxRequests: 5}, distinct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids, err := recursiveIDs(t.Context(), p)
+			if union {
+				if err != nil || !reflect.DeepEqual(ids, []string{"a", "b"}) || sent.Load() != 3 {
+					t.Fatalf("ids = %v, err = %v, requests = %d; want the cycle closed by UNION", ids, err, sent.Load())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "recursive request limit 5 exceeded") ||
+				!reflect.DeepEqual(ids, []string{"a", "b", "a", "b", "a"}) || sent.Load() != 5 {
+				t.Fatalf("ids = %v, err = %v, requests = %d; want UNION ALL stopped by the request limit", ids, err, sent.Load())
+			}
+		})
 	}
 }
 

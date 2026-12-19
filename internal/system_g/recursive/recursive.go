@@ -8,19 +8,45 @@ import (
 	"maps"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 )
 
 type Options struct {
-	MaxIterations, MaxRows, Parallelism int
-	PerRow                              bool
-	DistinctKey                         func(map[string]any) (string, error)
+	MaxIterations, MaxRows, Parallelism, MaxRequests int
+	MaxDuration                                      time.Duration
+	PerRow                                           bool
+	DistinctKey                                      func(map[string]any) (string, error)
 }
 
 // Run publishes admitted rows as they arrive. A new iteration starts after all
 // partitions of the preceding frontier have terminated successfully.
-func Run(ctx context.Context, source facade.RecursiveSource, options Options, publish func(map[string]any)) error {
+func Run(parent context.Context, source facade.RecursiveSource, options Options, publish func(map[string]any)) (err error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	if options.MaxDuration > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeoutCause(ctx, options.MaxDuration,
+			fmt.Errorf("omnisdk: recursive duration limit %s exceeded", options.MaxDuration))
+		defer stop()
+	}
+	if options.MaxRequests > 0 {
+		var requests atomic.Int64
+		ctx = facade.WithRequestCount(ctx, func() error {
+			if requests.Add(1) <= int64(options.MaxRequests) {
+				return nil
+			}
+			limit := fmt.Errorf("omnisdk: recursive request limit %d exceeded", options.MaxRequests)
+			cancel(limit)
+			return limit
+		})
+	}
+	defer func() {
+		if err != nil && parent.Err() == nil && ctx.Err() != nil {
+			err = context.Cause(ctx) // a budget, not the caller, ended the run
+		}
+	}()
 	seen := map[string]struct{}{}
 	examined := 0
 	var frontier []map[string]any
