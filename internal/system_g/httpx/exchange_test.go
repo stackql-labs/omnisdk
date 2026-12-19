@@ -432,3 +432,15 @@ func TestHTTPXCredentialDestinationPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPXRedactQueryKeepsOtherParameters(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://h.test/p?b=2&api_key=s3cret&a=1&api_key=again": "https://h.test/p?b=2&api_key=[redacted]&a=1&api_key=[redacted]",
+		"https://h.test/p?api%5Fkey=s3cret&API_KEY=other":       "https://h.test/p?api%5Fkey=[redacted]&API_KEY=other",
+		"https://h.test/p": "https://h.test/p",
+	} {
+		if got := RedactQuery(raw, []string{"api_key"}); got != want {
+			t.Errorf("RedactQuery(%s) = %s, want %s", raw, got, want)
+		}
+	}
+}

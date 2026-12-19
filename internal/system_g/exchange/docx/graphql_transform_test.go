@@ -8,13 +8,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/stackql-labs/omnisdk/internal/system_g/auth"
+	"github.com/stackql-labs/omnisdk/internal/system_g/awsv4"
 	"github.com/stackql-labs/omnisdk/internal/system_g/bind"
 	"github.com/stackql-labs/omnisdk/internal/system_g/exchange/docx"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
+	"github.com/stackql-labs/omnisdk/internal/system_g/httpx"
 	"github.com/stackql-labs/omnisdk/internal/system_g/plan"
+	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 )
 
 const transformedGraphQLDocument = `openapi: 3.0.0
@@ -275,5 +280,209 @@ func TestGraphQLResponseObserverRetainsRawBody(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["datetime"] != "transformed" || observer.responses.Load() != 1 {
 		t.Fatalf("rows=%v observed responses=%d", rows, observer.responses.Load())
+	}
+}
+
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// requestURLObserver implements only HTTPObserver.
+type requestURLObserver struct {
+	mu  sync.Mutex
+	out strings.Builder
+}
+
+func (o *requestURLObserver) HTTPRequest(method, url string, body []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	fmt.Fprintf(&o.out, "%s %s %s\n", method, url, body)
+}
+func (o *requestURLObserver) HTTPResponse(status int, body []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	fmt.Fprintf(&o.out, "%d %s\n", status, body)
+}
+func (*requestURLObserver) HTTPRows(any) {}
+
+type requestHeaderObserver struct {
+	requestURLObserver
+	headers []http.Header
+}
+
+func (o *requestHeaderObserver) HTTPRequestHeader(header http.Header) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.headers = append(o.headers, header)
+	_ = header.Write(&o.out)
+}
+
+// repeatedCredential names its credential header in mixed case and repeats it, beside repeated cookies.
+type repeatedCredential struct{}
+
+func (repeatedCredential) Apply(in facade.Page) (facade.Record, error) {
+	h := httpx.Header(in)
+	h.Add("X-Secret-Key", "repeat-one")
+	h.Add("X-Secret-Key", "repeat-two")
+	h.Add("Cookie", "a=cookie-one")
+	h.Add("Cookie", "b=cookie-two")
+	h.Set("Proxy-Authorization", "proxy-secret")
+	return httpx.NewRequestRecord(httpx.Method(in), httpx.URL(in), h, httpx.ReqBody(in)), nil
+}
+
+func (repeatedCredential) CredentialNames() ([]string, []string) {
+	return []string{"x-SECRET-key"}, nil
+}
+
+const observedRESTDocument = `openapi: 3.0.0
+servers: [{url: 'https://example.test'}]
+paths:
+  /items:
+    get:
+      parameters: [{name: Accept, in: header, schema: {type: string, default: application/json}}]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: {type: object}
+components:
+  x-stackQL-resources:
+    items:
+      methods:
+        select:
+          operation: {$ref: '#/paths/~1items/get'}
+          response: {mediaType: application/json, objectKey: items}
+`
+
+// observeRequest runs one resource through observer, returning the request the server got and the wire log.
+func observeRequest(t *testing.T, document, resource string, observer facade.HTTPObserver, signer facade.Transform) (*http.Request, string) {
+	t.Helper()
+	var mu sync.Mutex
+	var sent *http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		sent = r.Clone(context.Background())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"items":[{"id":"one"}]}`)
+	}))
+	defer server.Close()
+	p, err := docx.SelectPlan([]byte(document), resource, nil, registry(t), docx.WithBaseURL(server.URL), docx.WithHTTPObserver(observer), docx.WithRequestTransform(signer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := &lockedLog{}
+	ctx := trace.WithWriter(context.Background(), wire)
+	records := plan.ComposeRows(1, p).Open(ctx)
+	for records.Next(ctx) {
+	}
+	records.Close()
+	if err := records.Err(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if sent == nil {
+		t.Fatal("no request sent")
+	}
+	return sent, wire.String()
+}
+
+func TestRequestObserverRedactsCredentials(t *testing.T) {
+	method := func(cfg auth.AuthStruct) facade.Transform {
+		m, err := auth.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.RequestTransform()
+	}
+	sigv4 := awsv4.NewSigV4Transform(awsv4.NewSigV4Signer("us-east-1", "execute-api",
+		awsv4.Credentials{AccessKeyID: "AKIDSIGV4", SecretAccessKey: "sigv4-secret", SessionToken: "session-secret"}, false))
+	cases := []struct {
+		name    string
+		signer  facade.Transform
+		headers []string
+		query   string
+	}{
+		{"bearer", method(auth.AuthStruct{Type: "bearer", Credentials: "bearer-secret"}), []string{"Authorization"}, ""},
+		{"basic", method(auth.AuthStruct{Type: "basic", Username: "user", Password: "basic-secret"}), []string{"Authorization"}, ""},
+		{"api key header", method(auth.AuthStruct{Type: "api_key", Name: "x-api-KEY", Credentials: "header-secret"}), []string{"X-Api-Key"}, ""},
+		{"api key query", method(auth.AuthStruct{Type: "api_key", Location: "query", Name: "api_key", Credentials: "query-secret"}), nil, "api_key"},
+		{"sigv4", sigv4, []string{"Authorization", "X-Amz-Security-Token"}, ""},
+		{"successor", method(auth.AuthStruct{Type: "custom", Name: "DD-API-KEY", Credentials: "api-secret",
+			Successor: &auth.AuthStruct{Type: "custom", Location: "query", Name: "application_key", Credentials: "app-secret"}}), []string{"Dd-Api-Key"}, "application_key"},
+		{"repeated", repeatedCredential{}, []string{"X-Secret-Key", "Cookie", "Proxy-Authorization"}, ""},
+	}
+	documents := []struct{ name, document, resource, ordinary string }{
+		{"rest", observedRESTDocument, "items", "Accept"},
+		{"graphql", strings.Replace(transformedGraphQLDocument, "__PROGRAM__", `{"result":[{"datetime":"d","requests":1}],"more":false}`, 1), "analytics", "Content-Type"},
+	}
+	for _, c := range cases {
+		for _, d := range documents {
+			t.Run(c.name+"/"+d.name, func(t *testing.T) {
+				observer := &requestHeaderObserver{}
+				sent, wire := observeRequest(t, d.document, d.resource, observer, c.signer)
+				observer.mu.Lock()
+				defer observer.mu.Unlock()
+				if len(observer.headers) != 1 {
+					t.Fatalf("observed %d header sets", len(observer.headers))
+				}
+				seen, out := observer.headers[0], observer.out.String()
+				var secrets []string
+				for _, name := range c.headers {
+					values, redacted := sent.Header.Values(name), seen.Values(name)
+					if len(values) == 0 || len(redacted) != len(values) {
+						t.Fatalf("%s sent %q, observed %q", name, values, redacted)
+					}
+					for _, v := range redacted {
+						if v != httpx.Redacted {
+							t.Errorf("%s observed as %q", name, v)
+						}
+					}
+					secrets = append(secrets, values...)
+				}
+				if c.query != "" {
+					value := sent.URL.Query().Get(c.query)
+					if value == "" || !strings.Contains(out, c.query+"="+httpx.Redacted) || !strings.Contains(wire, c.query+"="+httpx.Redacted) {
+						t.Fatalf("%s sent %q; observer %q; wire %q", c.query, value, out, wire)
+					}
+					secrets = append(secrets, value)
+				}
+				if got := seen.Get(d.ordinary); got == "" || got != sent.Header.Get(d.ordinary) {
+					t.Errorf("%s observed %q, sent %q", d.ordinary, got, sent.Header.Get(d.ordinary))
+				}
+				for _, secret := range secrets {
+					if strings.Contains(out, secret) || strings.Contains(wire, secret) {
+						t.Errorf("secret %q leaked: observer %q; wire %q", secret, out, wire)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRequestObserverWithoutHeadersSeesRedactedURL(t *testing.T) {
+	m, err := auth.New(auth.AuthStruct{Type: "api_key", Location: "query", Name: "api_key", Credentials: "query-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer := &requestURLObserver{}
+	sent, wire := observeRequest(t, observedRESTDocument, "items", observer, m.RequestTransform())
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	if out := observer.out.String(); sent.URL.Query().Get("api_key") != "query-secret" || strings.Contains(out+wire, "query-secret") || !strings.Contains(out, "api_key="+httpx.Redacted) {
+		t.Fatalf("sent %s; observer %q; wire %q", sent.URL, out, wire)
 	}
 }

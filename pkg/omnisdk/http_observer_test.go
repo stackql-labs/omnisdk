@@ -96,3 +96,47 @@ func TestOAuthFailureRetainsTargetAndTypedCause(t *testing.T) {
 		t.Fatalf("missing resource request context: %v", rows.Err())
 	}
 }
+
+type observedHeaders struct {
+	observedHTTP
+	headers []http.Header
+}
+
+func (o *observedHeaders) HTTPRequestHeader(header http.Header) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.headers = append(o.headers, header)
+}
+
+var _ omnisdk.HTTPRequestHeaderObserver = (*observedHeaders)(nil)
+
+// The document's own auth, successor included, is redacted for the header observer; a query key is
+// redacted from the URL any observer and the wire log see.
+func TestDocumentObserverRedactsConfiguredCredentials(t *testing.T) {
+	t.Setenv("TEST_DD_API_KEY", "api-secret")
+	t.Setenv("TEST_DD_APP_KEY", "app-secret")
+	rc := newRecorder()
+	srv := httptest.NewServer(http.HandlerFunc(rc.handler))
+	defer srv.Close()
+	headers, plain := &observedHeaders{}, &observedHTTP{}
+	var wire strings.Builder
+	runNodes(t, omnisdk.Args{Endpoint: srv.URL, HTTPObserver: headers}, omnisdk.NewNode("d", "stackql_unstable_dualkey.things.items", nil))
+	runNodes(t, omnisdk.Args{Endpoint: srv.URL, HTTPObserver: plain, Log: &wire, AuthByProvider: map[string]*omnisdk.Auth{
+		"keyed": {Type: "api_key", Location: "query", Name: "api_key", Credentials: "query-secret"},
+	}}, omnisdk.NewNode("k", "stackql_unstable_keyed.things.items", nil))
+	headers.mu.Lock()
+	defer headers.mu.Unlock()
+	if len(headers.headers) != 1 || rc.reqs["dualkey"].Header.Get("DD-APPLICATION-KEY") != "app-secret" {
+		t.Fatalf("observed %v", headers.headers)
+	}
+	for _, name := range []string{"DD-API-KEY", "DD-APPLICATION-KEY"} {
+		if got := headers.headers[0].Values(name); len(got) != 1 || got[0] != "[redacted]" {
+			t.Errorf("%s observed %q", name, got)
+		}
+	}
+	plain.mu.Lock()
+	defer plain.mu.Unlock()
+	if rc.reqs["keyed"].URL.Query().Get("api_key") != "query-secret" || !strings.Contains(plain.target, "api_key=[redacted]") || !strings.Contains(wire.String(), "api_key=[redacted]") || strings.Contains(plain.target+wire.String(), "query-secret") {
+		t.Fatalf("observer %s; wire %q", plain.target, wire.String())
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -362,9 +363,10 @@ func (o *op) send(ctx context.Context, rec facade.Record) (int, []byte, error) {
 	pol := retry.From(ctx)
 	start := time.Now()
 	var prev time.Duration
+	_, query := CredentialNames(o.reqT...)
 	for i := 0; ; i++ {
 		status, body, header, err := o.sendOnce(ctx, rec)
-		logWire(ctx, Method(rec), URL(rec), status, err, body)
+		logWire(ctx, Method(rec), URL(rec), query, status, err, body)
 		if err == nil && status < 400 {
 			o.lastHeader = header
 			return status, body, nil
@@ -391,12 +393,13 @@ func (o *op) send(ctx context.Context, rec facade.Record) (int, []byte, error) {
 // logWire records one attempt to the run's trace sink (io.Discard = silent): the request line and
 // its outcome. Failures carry the response body, so a 403 is visible in the traffic log — not just
 // on stderr as a bare error. Request bodies and headers are never logged (they carry the bearer /
-// jwt-bearer assertion); URLs carry no secrets in this sdk (auth rides headers).
-func logWire(ctx context.Context, method, rawURL string, status int, err error, body []byte) {
+// jwt-bearer assertion); credentials placed in the query are redacted from the URL.
+func logWire(ctx context.Context, method, rawURL string, query []string, status int, err error, body []byte) {
 	w := trace.Writer(ctx)
 	if w == io.Discard {
 		return
 	}
+	rawURL = RedactQuery(rawURL, query)
 	switch {
 	case err != nil:
 		fmt.Fprintf(w, "http %s %s → transport error: %v\n", method, rawURL, err)
@@ -405,6 +408,40 @@ func logWire(ctx context.Context, method, rawURL string, status int, err error, 
 	default:
 		fmt.Fprintf(w, "http %s %s → %d\n", method, rawURL, status)
 	}
+}
+
+// Redacted stands in for a credential's value in diagnostics.
+const Redacted = "[redacted]"
+
+// CredentialNames gathers the header and query parameter names the transforms place credentials in.
+func CredentialNames(ts ...facade.Transform) (headers, query []string) {
+	for _, t := range ts {
+		if p, ok := t.(facade.CredentialPlacer); ok {
+			h, q := p.CredentialNames()
+			headers, query = append(headers, h...), append(query, q...)
+		}
+	}
+	return headers, query
+}
+
+// RedactQuery replaces the named query parameters' values, keeping the rest of the URL as sent.
+func RedactQuery(rawURL string, names []string) string {
+	if len(names) == 0 {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.RawQuery == "" {
+		return rawURL
+	}
+	pairs := strings.Split(u.RawQuery, "&")
+	for i, pair := range pairs {
+		key, _, _ := strings.Cut(pair, "=")
+		if name, err := url.QueryUnescape(key); err == nil && slices.Contains(names, name) {
+			pairs[i] = key + "=" + Redacted
+		}
+	}
+	u.RawQuery = strings.Join(pairs, "&")
+	return u.String()
 }
 
 // sendOnce performs exactly one request and returns the status, body, and response header.

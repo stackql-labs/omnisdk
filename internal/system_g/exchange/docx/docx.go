@@ -949,7 +949,7 @@ func compile(ex aot.AOTExchange, inputs map[string]any, reg dsl.Registry, o opti
 				awsv4.NewSigV4Signer(str(bound["region"]), service, o.creds, signsPayload(service), unsignedHeaders...)))
 		}
 		if o.httpObserver != nil {
-			reqT = append(reqT, requestObservation{o.httpObserver})
+			reqT = append(reqT, newRequestObservation(o.httpObserver, reqT))
 		}
 		rowReq, rowBound := hreq, bound
 		if req.Transpose() == AWSCanonical {
