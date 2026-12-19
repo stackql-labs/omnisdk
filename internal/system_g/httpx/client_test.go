@@ -1,12 +1,20 @@
 package httpx
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 )
 
 func TestRequestTimeoutCoversHeadersAndBody(t *testing.T) {
@@ -38,6 +46,97 @@ func TestRequestTimeoutCoversHeadersAndBody(t *testing.T) {
 				}
 				if elapsed := time.Since(start); elapsed > time.Second {
 					t.Fatalf("request took %s; per-request deadline was not applied", elapsed)
+				}
+			})
+		}
+	}
+}
+
+// The budget caps each body after decompression, on both send paths; over it nothing is returned.
+func TestResponseBudgetAtAndOverLimit(t *testing.T) {
+	const limit = 1024
+	for _, shape := range []string{"declared", "chunked", "gzip"} {
+		for _, size := range []int{limit, limit + 1} {
+			for _, sendNode := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%d/send=%v", shape, size, sendNode), func(t *testing.T) {
+					body := strings.Repeat("a", size)
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch shape {
+						case "declared":
+							w.Header().Set("Content-Length", strconv.Itoa(size))
+						case "chunked":
+							w.(http.Flusher).Flush()
+						case "gzip":
+							var zipped bytes.Buffer
+							zw := gzip.NewWriter(&zipped)
+							_, _ = io.WriteString(zw, body)
+							_ = zw.Close()
+							if zipped.Len() >= limit {
+								t.Errorf("compressed body is %d bytes; only the expanded size may exceed the limit", zipped.Len())
+							}
+							w.Header().Set("Content-Encoding", "gzip")
+							w.Header().Set("Content-Length", strconv.Itoa(zipped.Len()))
+							_, _ = w.Write(zipped.Bytes())
+							return
+						}
+						_, _ = io.WriteString(w, body)
+					}))
+					defer srv.Close()
+					ctx := WithMaxResponseBytes(context.Background(), limit)
+					rec := NewRequestRecord(http.MethodGet, srv.URL, nil, nil)
+					var payload []byte
+					var err error
+					if sendNode {
+						_, payload, err = (&sendExchange{}).send(ctx, rec)
+					} else {
+						_, payload, _, err = (&op{}).sendOnce(ctx, rec)
+					}
+					if size <= limit {
+						if err != nil || string(payload) != body {
+							t.Fatalf("payload=%d bytes error=%v, want the whole body", len(payload), err)
+						}
+						return
+					}
+					var budget facade.ResponseBudgetError
+					if !errors.As(err, &budget) || budget.ResponseLimit() != limit || budget.RequestURL() != srv.URL || payload != nil {
+						t.Fatalf("payload=%d bytes error=%v, want a budget error and no payload", len(payload), err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A declared oversize fails before the body is read; an undeclared stalled body still hits the request timeout.
+func TestResponseBudgetWithStalledBody(t *testing.T) {
+	for _, declared := range []bool{true, false} {
+		for _, sendNode := range []bool{false, true} {
+			t.Run(fmt.Sprintf("declared=%v/send=%v", declared, sendNode), func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if declared {
+						w.Header().Set("Content-Length", "65")
+					}
+					w.WriteHeader(http.StatusOK)
+					w.(http.Flusher).Flush()
+					<-r.Context().Done()
+				}))
+				defer srv.Close()
+				ctx := WithMaxResponseBytes(WithRequestTimeout(context.Background(), 100*time.Millisecond), 64)
+				ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				rec := NewRequestRecord(http.MethodGet, srv.URL, nil, nil)
+				var err error
+				if sendNode {
+					_, _, err = (&sendExchange{}).send(ctx, rec)
+				} else {
+					_, _, _, err = (&op{}).sendOnce(ctx, rec)
+				}
+				var budget facade.ResponseBudgetError
+				if declared && !errors.As(err, &budget) {
+					t.Fatalf("error = %v, want a budget error before reading", err)
+				}
+				if !declared && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("error = %v, want deadline exceeded", err)
 				}
 			})
 		}

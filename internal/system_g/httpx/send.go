@@ -120,7 +120,7 @@ func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(resp.Body)
+	payload, err := readBody(ctx, resp, URL(rec))
 	if err != nil {
 		return 0, nil, err
 	}

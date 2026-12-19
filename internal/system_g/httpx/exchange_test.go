@@ -277,6 +277,37 @@ func TestHTTPXPageLimitStopsWithoutError(t *testing.T) {
 	}
 }
 
+// The budget is per response: pages each under it are all read, however large the total.
+func TestHTTPXResponseBudgetIsPerPage(t *testing.T) {
+	const limit = 128
+	calls := 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls < 3 {
+			fmt.Fprintf(w, `{"pad":%q,"next":"%s/x?p=%d"}`, strings.Repeat("a", 40), srv.URL, calls+1)
+			return
+		}
+		fmt.Fprintf(w, `{"pad":%q}`, strings.Repeat("a", 40))
+	}))
+	defer srv.Close()
+	ctx := WithMaxResponseBytes(context.Background(), limit)
+	rows := Make(Request{Method: "GET", URL: srv.URL, Continuation: Continuation{Kind: ContFollow, NextTokenPath: "next"}}, nil)(nil).Open(ctx)
+	defer rows.Close()
+	pages, total := 0, 0
+	for rows.Next(ctx) {
+		b, _ := io.ReadAll(rows.Record().Get(facade.AnonymousPayload).Reader())
+		if len(b) > limit {
+			t.Fatalf("page of %d bytes is over the limit", len(b))
+		}
+		pages++
+		total += len(b)
+	}
+	if rows.Err() != nil || pages != 3 || total <= limit {
+		t.Fatalf("pages=%d total=%d error=%v, want 3 pages over %d bytes in all", pages, total, rows.Err(), limit)
+	}
+}
+
 type ignoreServerFailures struct{}
 
 func (ignoreServerFailures) IsIgnored(status int) bool { return status == 503 }

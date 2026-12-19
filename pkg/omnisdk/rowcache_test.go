@@ -2,6 +2,7 @@ package omnisdk_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -176,6 +177,35 @@ func TestReadCacheDoesNotPublishCappedReads(t *testing.T) {
 	}
 	if calls.Load() != 4 {
 		t.Fatalf("capped reads reused or published entries: requests=%d", calls.Load())
+	}
+}
+
+func TestReadOverResponseBudgetFailsWithoutRows(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		fmt.Fprint(w, `{"items":[{"id":1,"name":"one"},{"id":2,"name":"two"}]}`)
+	}))
+	defer server.Close()
+	dir := cachedFixture(t)
+	args := cachedArgs(t, server.URL)
+	args.Tuning.MaxResponseBytes = 16
+	rows, err := cachedPlan(t, dir, args, "id", 0).Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	var budget omnisdk.ResponseBudgetError
+	if !errors.As(rows.Err(), &budget) || budget.ResponseLimit() != 16 || count != 0 {
+		t.Fatalf("rows=%d error=%v, want no rows and a budget error", count, rows.Err())
+	}
+	rows.Close()
+	args.Tuning.MaxResponseBytes = 1024
+	if got := cacheRows(t, cachedPlan(t, dir, args, "id", 0)); len(got) != 2 || calls.Load() != 2 {
+		t.Fatalf("rows=%v requests=%d, want both rows read again", got, calls.Load())
 	}
 }
 

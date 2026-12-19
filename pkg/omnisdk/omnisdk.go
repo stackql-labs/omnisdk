@@ -483,6 +483,9 @@ func (a *Args) UnmarshalJSON(data []byte) error {
 type Tuning struct {
 	// PageLimit caps pages per resource read. Zero or negative is unlimited.
 	PageLimit int
+	// MaxResponseBytes caps each provider response body, after decompression; an
+	// oversized response fails with ResponseBudgetError. Zero or negative is unlimited.
+	MaxResponseBytes int64
 	// Parallelism bounds concurrent work: a query's fan-out, and the keys an IaC run converges at
 	// once. Zero is the default, 16.
 	Parallelism int
@@ -2077,6 +2080,7 @@ func (c *cannedPlan) decorate(parent context.Context) (context.Context, context.
 	}
 	ctx = httpx.WithRequestTimeout(ctx, c.args.Tuning.RequestTimeout)
 	ctx = httpx.WithPageLimit(ctx, c.args.Tuning.PageLimit)
+	ctx = httpx.WithMaxResponseBytes(ctx, c.args.Tuning.MaxResponseBytes)
 	ctx = httpx.WithReadErrors(ctx, c.args.HTTPReadErrors)
 	ctx = requestpolicy.WithPolicy(ctx, newProviderPolicies(c.args))
 	// The HTTP client is a run policy like the rest: set once here, obeyed by every exchange, so a

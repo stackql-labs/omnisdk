@@ -9,6 +9,14 @@ type HTTPStatusError interface {
 	RequestURL() string
 }
 
+// ResponseBudgetError is a provider response over the per-response byte budget.
+// It is returned instead of the body: there is no partial result.
+type ResponseBudgetError interface {
+	error
+	ResponseLimit() int64
+	RequestURL() string
+}
+
 // HTTPReadErrorPolicy explicitly tolerates selected upstream failures for reads.
 // It never applies to mutations or authentication exchanges.
 type HTTPReadErrorPolicy interface{ IsIgnored(statusCode int) bool }

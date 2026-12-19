@@ -2,10 +2,12 @@ package httpx
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -115,6 +117,31 @@ func TestHTTPXDoesNotRetryPermanent(t *testing.T) {
 
 	if got := atomic.LoadInt32(&hits); got != 1 {
 		t.Errorf("server hit %d times, want 1 (404 is permanent, no retry)", got)
+	}
+}
+
+// An over-budget response is terminal whatever its status: a retry would read the same body.
+func TestHTTPXDoesNotRetryOverBudget(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, strings.Repeat("x", 65))
+		}))
+		ctx := WithMaxResponseBytes(context.Background(), 64)
+		ctx = retry.WithPolicy(ctx, retry.New(retry.Config{Tries: 3, Backoff: retry.NewConstant(time.Millisecond)}))
+		rows := Make(Request{Read: true, Method: http.MethodGet, URL: srv.URL}, nil)(nil).Open(ctx)
+		for rows.Next(ctx) {
+			t.Errorf("status %d: emitted a row from an over-budget response", status)
+		}
+		err := rows.Err()
+		rows.Close()
+		srv.Close()
+		var budget facade.ResponseBudgetError
+		if got := atomic.LoadInt32(&hits); got != 1 || !errors.As(err, &budget) {
+			t.Errorf("status %d: server hit %d times, error=%v; want 1 and a budget error", status, got, err)
+		}
 	}
 }
 
