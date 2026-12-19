@@ -156,6 +156,7 @@ const (
 	// SchemeNone is an unauthenticated call, or one the document does not describe.
 	SchemeNone Scheme = ""
 	SchemeOCI  Scheme = "oci.signing_v1"
+	SchemeOVH  Scheme = "ovh.signing_v1"
 	// SchemeAWSSigV4 is AWS Signature V4 request signing.
 	SchemeAWSSigV4 Scheme = "aws.sigv4"
 	// SchemeServiceAccount is a Google service-account key exchanged for an OAuth access token.
@@ -206,6 +207,12 @@ type AuthDefaults struct {
 	// Successor is a further scheme applied after this one — a second header, for an API that
 	// wants two keys.
 	Successor *AuthDefaults
+
+	// OVH signing: the key variables and the API clock, whose URL may use TokenURLVariables.
+	ApplicationKeyEnvVar    string
+	ApplicationSecretEnvVar string
+	ConsumerKeyEnvVar       string
+	TimeURL                 string
 }
 
 // AuthConfigured is implemented by a Provider whose document states AuthDefaults.

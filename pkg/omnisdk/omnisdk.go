@@ -96,6 +96,14 @@ type Auth struct {
 	Passphrase           string `json:"passphrase,omitempty"`
 	PassphraseEnvVar     string `json:"passphrase_env_var,omitempty"`
 	ConfigFilePath       string `json:"config_file_path,omitempty"`
+	// OVH signing credentials; TimeURL is the API server clock, else <request host>/1.0/auth/time.
+	ApplicationKey          string `json:"application_key,omitempty"`
+	ApplicationKeyEnvVar    string `json:"application_key_env_var,omitempty"`
+	ApplicationSecret       string `json:"application_secret,omitempty"`
+	ApplicationSecretEnvVar string `json:"application_secret_env_var,omitempty"`
+	ConsumerKey             string `json:"consumer_key,omitempty"`
+	ConsumerKeyEnvVar       string `json:"consumer_key_env_var,omitempty"`
+	TimeURL                 string `json:"time_url,omitempty"`
 
 	// Type selects the method for token/header auth (bearer, client_credentials); ignored for AWS/GCP,
 	// whose method is implied by the resource.
@@ -193,6 +201,10 @@ func (a Auth) internal() auth.AuthStruct {
 		PassphraseEnvVar:     a.PassphraseEnvVar,
 		ConfigFilePath:       a.ConfigFilePath,
 		Profile:              a.Profile,
+
+		ApplicationKey: a.ApplicationKey, ApplicationKeyEnvVar: a.ApplicationKeyEnvVar,
+		ApplicationSecret: a.ApplicationSecret, ApplicationSecretEnvVar: a.ApplicationSecretEnvVar,
+		ConsumerKey: a.ConsumerKey, ConsumerKeyEnvVar: a.ConsumerKeyEnvVar, TimeURL: a.TimeURL,
 
 		Type: a.Type, Credentials: a.Credentials, CredentialsEnvVar: a.CredentialsEnvVar,
 		CredentialsFilePath: a.CredentialsFilePath, ValuePrefix: a.ValuePrefix, Name: a.Name,
@@ -1775,6 +1787,12 @@ func overlay(cfg *auth.AuthStruct, d *aot.AuthDefaults) {
 		cfg.FingerprintEnvVar = orStr(cfg.FingerprintEnvVar, d.FingerprintEnvVar)
 		cfg.PrivateKeyPathEnvVar = orStr(cfg.PrivateKeyPathEnvVar, d.PrivateKeyPathEnvVar)
 	}
+	if cfg.Type != string(auth.KindOVH) {
+		cfg.ApplicationKeyEnvVar = orStr(cfg.ApplicationKeyEnvVar, d.ApplicationKeyEnvVar)
+		cfg.ApplicationSecretEnvVar = orStr(cfg.ApplicationSecretEnvVar, d.ApplicationSecretEnvVar)
+		cfg.ConsumerKeyEnvVar = orStr(cfg.ConsumerKeyEnvVar, d.ConsumerKeyEnvVar)
+	}
+	cfg.TimeURL = orStr(cfg.TimeURL, d.TimeURL)
 	cfg.Name = orStr(cfg.Name, d.Name)
 	cfg.Location = orStr(cfg.Location, d.Location)
 	cfg.ValuePrefix = orStr(cfg.ValuePrefix, d.ValuePrefix)
@@ -1807,6 +1825,8 @@ func requestAuth(p aot.Provider, sec aot.Security, cfg auth.AuthStruct) (auth.Me
 		switch sec.Scheme() {
 		case aot.SchemeOCI:
 			cfg.Type = string(auth.KindOCI)
+		case aot.SchemeOVH:
+			cfg.Type = string(auth.KindOVH)
 		case aot.SchemeBasic:
 			cfg.Type = string(auth.KindBasic)
 		case aot.SchemeBearer:
@@ -1821,9 +1841,16 @@ func requestAuth(p aot.Provider, sec aot.Security, cfg auth.AuthStruct) (auth.Me
 		}
 	}
 	switch auth.Kind(cfg.Type) {
-	case auth.KindOCI, auth.KindBasic, auth.KindBearer, auth.KindAPIKey, auth.KindCustom, auth.KindKubeconfig, auth.KindNull:
+	case auth.KindOCI, auth.KindOVH, auth.KindBasic, auth.KindBearer, auth.KindAPIKey, auth.KindCustom, auth.KindKubeconfig, auth.KindNull:
 	default:
 		return nil, nil
+	}
+	if configured, ok := p.(aot.AuthConfigured); ok && cfg.TimeURL != "" {
+		timeURL, err := expandTokenVariables(cfg.TimeURL, configured.AuthDefaults().TokenURLVariables, os.LookupEnv)
+		if err != nil {
+			return nil, fmt.Errorf("omnisdk: %s time_url: %w", p.Name(), err)
+		}
+		cfg.TimeURL = timeURL
 	}
 	m, err := auth.New(cfg)
 	if err != nil {

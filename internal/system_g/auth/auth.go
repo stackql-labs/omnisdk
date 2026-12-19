@@ -25,6 +25,7 @@ type Kind string
 
 const (
 	KindOCI               Kind = "oci_signing_v1"
+	KindOVH               Kind = "ovh_signing_v1"
 	KindNull              Kind = "null_auth"
 	KindBearer            Kind = "bearer"
 	KindAPIKey            Kind = "api_key"
@@ -60,6 +61,14 @@ type AuthStruct struct {
 	PassphraseEnvVar     string `json:"passphrase_env_var,omitempty"`
 	ConfigFilePath       string `json:"config_file_path,omitempty"`
 	Profile              string `json:"profile,omitempty"`
+	// OVH signing credentials; TimeURL is the API server clock, else <request host>/1.0/auth/time.
+	ApplicationKey          string `json:"application_key,omitempty"`
+	ApplicationKeyEnvVar    string `json:"application_key_env_var,omitempty"`
+	ApplicationSecret       string `json:"application_secret,omitempty"`
+	ApplicationSecretEnvVar string `json:"application_secret_env_var,omitempty"`
+	ConsumerKey             string `json:"consumer_key,omitempty"`
+	ConsumerKeyEnvVar       string `json:"consumer_key_env_var,omitempty"`
+	TimeURL                 string `json:"time_url,omitempty"`
 
 	Type string `json:"type"`
 
@@ -192,6 +201,8 @@ func newMethod(cfg AuthStruct) (Method, error) {
 		return static{kind: KindBasic, t: headerT{name: def(cfg.Name, "Authorization"), value: def(cfg.ValuePrefix, "Basic ") + enc}}, nil
 	case KindOCI:
 		return ociMethod(cfg)
+	case KindOVH:
+		return ovhMethod(cfg)
 	case KindKubeconfig:
 		return kubeconfig(cfg)
 	case KindClientCredentials, KindServiceAccount:

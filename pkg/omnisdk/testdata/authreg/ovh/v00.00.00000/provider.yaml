@@ -1,0 +1,19 @@
+id: ovh
+name: ovh
+version: v00.00.00000
+providerServices:
+  things:
+    id: things:v00.00.00000
+    name: things
+    preferred: true
+    service:
+      $ref: ovh/v00.00.00000/services/things.yaml
+config:
+  auth:
+    type: ovh_signing_v1
+    application_key_env_var: TEST_OVH_APPLICATION_KEY
+    application_secret_env_var: TEST_OVH_APPLICATION_SECRET
+    consumer_key_env_var: TEST_OVH_CONSUMER_KEY
+    time_url: '{ovh_api}/v1/auth/time'
+    variables:
+      ovh_api: {x-stackQL-envVar: TEST_OVH_API}

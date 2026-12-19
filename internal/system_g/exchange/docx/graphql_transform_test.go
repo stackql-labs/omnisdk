@@ -1,16 +1,21 @@
 package docx_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/auth"
 	"github.com/stackql-labs/omnisdk/internal/system_g/awsv4"
@@ -372,8 +377,14 @@ func observeRequest(t *testing.T, document, resource string, observer facade.HTT
 	var mu sync.Mutex
 	var sent *http.Request
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/1.0/auth/time" {
+			fmt.Fprint(w, time.Now().Unix())
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		sent = r.Clone(context.Background())
+		sent.Body = io.NopCloser(bytes.NewReader(body))
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"items":[{"id":"one"}]}`)
@@ -484,5 +495,37 @@ func TestRequestObserverWithoutHeadersSeesRedactedURL(t *testing.T) {
 	defer observer.mu.Unlock()
 	if out := observer.out.String(); sent.URL.Query().Get("api_key") != "query-secret" || strings.Contains(out+wire, "query-secret") || !strings.Contains(out, "api_key="+httpx.Redacted) {
 		t.Fatalf("sent %s; observer %q; wire %q", sent.URL, out, wire)
+	}
+}
+
+// OVH signs at dispatch, after the observer has run: it never sees the headers, and the signature covers
+// the URL and body sent.
+func TestRequestObserverNeverSeesDispatchCredentials(t *testing.T) {
+	m, err := auth.New(auth.AuthStruct{Type: "ovh_signing_v1", ApplicationKey: "ovh-app-key", ApplicationSecret: "ovh-app-secret", ConsumerKey: "ovh-consumer-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []struct{ name, document, resource string }{
+		{"rest", observedRESTDocument, "items"},
+		{"graphql", strings.Replace(transformedGraphQLDocument, "__PROGRAM__", `{"result":[{"datetime":"d","requests":1}],"more":false}`, 1), "analytics"},
+	} {
+		t.Run(d.name, func(t *testing.T) {
+			observer := &requestHeaderObserver{}
+			sent, wire := observeRequest(t, d.document, d.resource, observer, m.RequestTransform())
+			body, _ := io.ReadAll(sent.Body)
+			ts := sent.Header.Get("X-Ovh-Timestamp")
+			sum := sha1.Sum([]byte("ovh-app-secret+ovh-consumer-key+" + sent.Method + "+http://" + sent.Host + sent.RequestURI + "+" + string(body) + "+" + ts))
+			if sent.Header.Get("X-Ovh-Signature") != "$1$"+hex.EncodeToString(sum[:]) {
+				t.Fatalf("signature does not cover %s %s %q", sent.Method, sent.RequestURI, body)
+			}
+			observer.mu.Lock()
+			defer observer.mu.Unlock()
+			out := observer.out.String()
+			for _, name := range []string{"X-Ovh-Application", "X-Ovh-Consumer", "X-Ovh-Signature"} {
+				if value := sent.Header.Get(name); value == "" || observer.headers[0].Get(name) != "" || strings.Contains(out+wire, value) {
+					t.Errorf("%s sent %q; observer %q; wire %q", name, value, out, wire)
+				}
+			}
+		})
 	}
 }
