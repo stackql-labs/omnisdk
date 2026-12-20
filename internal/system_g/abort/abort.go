@@ -13,6 +13,7 @@ package abort
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 )
 
@@ -50,6 +51,15 @@ func From(ctx context.Context) Signal {
 		return s
 	}
 	return noop{}
+}
+
+// Cause is why ctx ended: nil while it is live, and nil after a plain cancel, which is a stop somebody
+// chose. A deadline, or a cancel given a cause, is neither.
+func Cause(ctx context.Context) error {
+	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return nil
 }
 
 // Budget is a run-wide result counter shared by every output — including disconnected sub-DAGs

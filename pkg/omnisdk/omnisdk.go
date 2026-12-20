@@ -2243,6 +2243,7 @@ type rows struct {
 	read         context.Context
 	cancel       context.CancelFunc
 	echo         map[string]any
+	cut          error // why the caller's context ended the read, unless it simply cancelled
 }
 
 // newRows is the cursor over a run. A cursor dropped without Close would leave the run parked on a
@@ -2259,7 +2260,13 @@ func newRows(recs facade.Records, read context.Context, cancel context.CancelFun
 	return r
 }
 
-func (r *rows) Next() bool { return r.recs.Next(r.read) }
+func (r *rows) Next() bool {
+	if r.recs.Next(r.read) {
+		return true
+	}
+	r.cut = abort.Cause(r.read)
+	return false
+}
 
 func (r *rows) Row() Row {
 	m, _ := bind.DocMap(r.recs.Record())
@@ -2285,13 +2292,13 @@ func (r *rows) Row() Row {
 	return out
 }
 
-// Err reports a genuine failure; an intentional stop (abort / limit / Close) surfaces as
-// context.Canceled, which is not an error.
+// Err reports a genuine failure, a read cut short by a deadline included; an intentional stop (abort /
+// limit / Close / the caller's cancel) surfaces as context.Canceled, which is not an error.
 func (r *rows) Err() error {
 	if err := r.recs.Err(); err != nil && !errors.Is(err, context.Canceled) {
 		return err
 	}
-	return nil
+	return r.cut
 }
 
 func (r *rows) Close() error {

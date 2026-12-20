@@ -35,7 +35,7 @@ func applyEgress(transforms []facade.Transform, rec facade.Record) (facade.Recor
 // drainEgress is the shared terminal loop: pull each upstream record, apply egress, enforce the
 // run-wide result budget (aborting the query when spent), and hand survivors to sink. Byte output
 // (encode to a writer) and row output (emit to a cursor) differ ONLY in sink. Returns the first
-// sink or upstream error.
+// sink or upstream error, or the deadline that cut the pull short.
 func drainEgress(ctx context.Context, in facade.Records, transforms []facade.Transform, sink func(facade.Record) error) error {
 	budget := abort.BudgetFrom(ctx) // run-wide result cap (nil = unlimited)
 	for in.Next(ctx) {
@@ -67,7 +67,10 @@ func drainEgress(ctx context.Context, in facade.Records, transforms []facade.Tra
 			return err
 		}
 	}
-	return in.Err()
+	if err := in.Err(); err != nil {
+		return err
+	}
+	return abort.Cause(ctx)
 }
 
 // outputExchange is the terminal BYTE sink: it applies the egress chain to each upstream record and

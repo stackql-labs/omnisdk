@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -758,6 +759,89 @@ func TestDroppedRowsCancelTheRun(t *testing.T) {
 			t.Fatal("the run outlived its dropped cursor")
 		case <-time.After(50 * time.Millisecond):
 		}
+	}
+}
+
+// A read the caller cancels ends quietly. One cut short by a deadline, or cancelled with a cause, reports
+// it: rows are missing that nobody chose to give up.
+func TestReadCutShortReportsWhy(t *testing.T) {
+	inFlight := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("id") == "ready" {
+			fmt.Fprint(w, `[{"id":"a"}]`)
+			return
+		}
+		select {
+		case inFlight <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	expired := errors.New("grant expired")
+	timeout := func(ctx context.Context) (context.Context, func()) {
+		ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		return ctx, cancel
+	}
+	for _, tc := range []struct {
+		name, id string
+		context  func(context.Context) (context.Context, func())
+		tuning   omnisdk.Tuning
+		stop     bool
+		rows     int
+		want     error
+	}{
+		{name: "cancelled", id: "pending", context: func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithCancel(ctx)
+			return ctx, cancel
+		}, stop: true},
+		{name: "cancelled with a cause", id: "pending", context: func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithCancelCause(ctx)
+			return ctx, func() { cancel(expired) }
+		}, stop: true, want: expired},
+		{name: "caller deadline", id: "pending", context: timeout, want: context.DeadlineExceeded},
+		{name: "run timeout", id: "pending", context: func(ctx context.Context) (context.Context, func()) {
+			return ctx, func() {}
+		}, tuning: omnisdk.Tuning{Timeout: 200 * time.Millisecond}, want: context.DeadlineExceeded},
+		{name: "finished inside the deadline", id: "ready", context: func(ctx context.Context) (context.Context, func()) {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			return ctx, cancel
+		}, rows: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, err := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("w", "stackql_unstable_widgets.things.widgets", map[string]string{"id": tc.id})}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: tc.tuning})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select { // drop a signal an earlier case left behind
+			case <-inFlight:
+			default:
+			}
+			ctx, cancel := tc.context(t.Context())
+			defer cancel()
+			rows, err := pl.Open(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			if tc.stop {
+				go func() {
+					<-inFlight
+					cancel()
+				}()
+			}
+			n := 0
+			for rows.Next() {
+				n++
+			}
+			if err := rows.Err(); n != tc.rows || !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Fatalf("%d rows, err = %v; want %d rows, %v", n, err, tc.rows, tc.want)
+			}
+		})
 	}
 }
 
