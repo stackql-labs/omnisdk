@@ -166,10 +166,8 @@ func (e *effector) choose(ctx context.Context, addr, verb string, inputs map[str
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(inputs))
 	var sent []string
 	for n := range inputs {
-		names = append(names, n)
 		// A run's scope value the operation does not declare — a region a call is signed into but
 		// never sends — is available to it, not something it must accept.
 		if _, isScope := scope[n]; isScope && !declared[baseName(n)] {
@@ -177,7 +175,7 @@ func (e *effector) choose(ctx context.Context, addr, verb string, inputs map[str
 		}
 		sent = append(sent, n)
 	}
-	m, err := e.analyzer.Analyze(ctx, analyze.NewStatement(e.principal, addr, verb, names, sent, ""))
+	m, err := e.analyzer.Analyze(ctx, analyze.NewInputStatement(e.principal, addr, verb, inputs, sent, ""))
 	if err != nil {
 		return nil, err
 	}

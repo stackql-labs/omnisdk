@@ -335,3 +335,213 @@ components:
 		t.Fatalf("requests = %d", calls)
 	}
 }
+
+// runMutation resolves and runs one statement against document, served by handler.
+func runMutation(t *testing.T, document, address, verb string, target query.Target, where []query.Predicate, returning []query.Output, handler http.HandlerFunc) ([]map[string]any, error) {
+	t.Helper()
+	root := t.TempDir()
+	provider := []byte("name: demo\nproviderServices:\n  service:\n    service: {$ref: service.yaml}\n")
+	for name, data := range map[string][]byte{"provider.yaml": provider, "service.yaml": []byte(document)} {
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	unresolved, err := query.NewMutation(target, nil, where, returning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := omnisdk.DescribeMutation(root, address, verb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"t": table})
+	if err != nil {
+		return nil, err
+	}
+	planned, err := omnisdk.NewGraphQuery(root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := planned.Open(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		out = append(out, rows.Row())
+	}
+	return out, rows.Err()
+}
+
+// An explicit ” on a required body field is a value, sent as ""; an empty path segment is not.
+func TestEmptyStringSatisfiesRequiredBodyField(t *testing.T) {
+	const document = `openapi: 3.0.0
+servers: [{url: https://example.test}]
+paths:
+  /things/{id}:
+    put:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, filter]
+              properties: {name: {type: string}, filter: {type: string}}
+      responses:
+        '200': {content: {application/json: {schema: {type: object, properties: {id: {type: string}}}}}}
+components:
+  x-stackQL-resources:
+    things:
+      methods:
+        replace:
+          operation: {$ref: '#/paths/~1things~1{id}/put'}
+          request: {mediaType: application/json}
+          response: {mediaType: application/json}
+      sqlVerbs:
+        replace: [{$ref: '#/components/x-stackQL-resources/things/methods/replace'}]
+`
+	const address = "stackql_unstable_demo.service.things"
+	var bodies []map[string]any
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"1"}`)
+	}
+	replace := query.NewReplace(query.NewResource("t", address),
+		query.NewAssignment("name", query.NewLiteral("n")), query.NewAssignment("filter", query.NewLiteral("")))
+	byID := func(id string) []query.Predicate {
+		return []query.Predicate{query.NewEq(query.NewColumn("", "id"), query.NewLiteral(id))}
+	}
+	if _, err := runMutation(t, document, address, "replace", replace, byID("1"), nil, handler); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || bodies[0]["filter"] != "" || bodies[0]["name"] != "n" {
+		t.Fatalf("bodies = %v", bodies)
+	}
+	_, err := runMutation(t, document, address, "replace", replace, byID(""), nil, handler)
+	if err == nil || !strings.Contains(err.Error(), "id is empty") {
+		t.Fatalf("err = %v, want id is empty", err)
+	}
+}
+
+// cloudControlDocument mirrors awscc: request and response shapes are reached by $ref into
+// components/x-cloud-control-schemas, and the resource has no select method.
+const cloudControlDocument = `openapi: 3.0.0
+servers: [{url: https://example.test}]
+paths:
+  /?Action=CreateResource:
+    post:
+      requestBody:
+        required: true
+        content: {application/x-amz-json-1.0: {schema: {$ref: '#/components/x-cloud-control-schemas/CreateResourceInput'}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/x-cloud-control-schemas/ProgressEventResponse'}}}}
+  /?Action=DeleteResource:
+    post:
+      requestBody:
+        required: true
+        content: {application/x-amz-json-1.0: {schema: {$ref: '#/components/x-cloud-control-schemas/DeleteResourceInput'}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/x-cloud-control-schemas/ProgressEventResponse'}}}}
+components:
+  x-cloud-control-schemas:
+    Identifier: {type: string}
+    CreateResourceInput:
+      type: object
+      required: [DesiredState]
+      properties: {DesiredState: {type: string}, TypeName: {type: string}}
+    DeleteResourceInput:
+      type: object
+      required: [Identifier]
+      properties: {Identifier: {$ref: '#/components/x-cloud-control-schemas/Identifier'}, TypeName: {type: string}}
+    ProgressEvent:
+      type: object
+      properties: {ErrorCode: {type: string}, Identifier: {type: string}, OperationStatus: {type: string}}
+    ProgressEventResponse:
+      type: object
+      properties: {ProgressEvent: {$ref: '#/components/x-cloud-control-schemas/ProgressEvent'}}
+  x-stackQL-resources:
+    vpcs:
+      methods:
+        create_resource:
+          operation: {$ref: '#/paths/~1?Action=CreateResource/post'}
+          request: {mediaType: application/x-amz-json-1.0, base: '{"TypeName": "AWS::EC2::VPC"}'}
+          response: {mediaType: application/json, openAPIDocKey: '200', objectKey: $.ProgressEvent}
+        delete_resource:
+          operation: {$ref: '#/paths/~1?Action=DeleteResource/post'}
+          request: {mediaType: application/x-amz-json-1.0, base: '{"TypeName": "AWS::EC2::VPC"}'}
+          response: {mediaType: application/json, openAPIDocKey: '200', objectKey: $.ProgressEvent}
+      sqlVerbs:
+        insert: [{$ref: '#/components/x-stackQL-resources/vpcs/methods/create_resource'}]
+        delete: [{$ref: '#/components/x-stackQL-resources/vpcs/methods/delete_resource'}]
+`
+
+func cloudControlHandler(t *testing.T, bodies *[]map[string]any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		*bodies = append(*bodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ProgressEvent":{"ErrorCode":"","Identifier":"vpc-1","OperationStatus":"IN_PROGRESS"}}`)
+	}
+}
+
+// DELETE binds a request-body field from WHERE, by its name or its data__ name.
+func TestDeleteBindsRequiredBodyFieldFromWhere(t *testing.T) {
+	const address = "stackql_unstable_demo.service.vpcs"
+	for _, column := range []string{"Identifier", "data__Identifier"} {
+		var bodies []map[string]any
+		where := []query.Predicate{query.NewEq(query.NewColumn("", column), query.NewLiteral("vpc-1"))}
+		if _, err := runMutation(t, cloudControlDocument, address, "delete", query.NewDelete(query.NewResource("t", address)), where, nil, cloudControlHandler(t, &bodies)); err != nil {
+			t.Fatalf("%s: %v", column, err)
+		}
+		if len(bodies) != 1 || bodies[0]["Identifier"] != "vpc-1" || bodies[0]["TypeName"] != "AWS::EC2::VPC" {
+			t.Fatalf("%s: bodies = %v", column, bodies)
+		}
+	}
+}
+
+// RETURNING names, and *, resolve against the mutation's own response schema.
+func TestReturningResolvesAgainstMutationResponse(t *testing.T) {
+	const address = "stackql_unstable_demo.service.vpcs"
+	insert := query.NewInsert(query.NewResource("t", address), query.NewAssignment("data__DesiredState", query.NewLiteral(`{"CidrBlock":"10.0.0.0/16"}`)))
+	deleteWhere := []query.Predicate{query.NewEq(query.NewColumn("", "Identifier"), query.NewLiteral("vpc-1"))}
+	named := []query.Output{
+		query.NewOutput("ErrorCode", query.NewColumn("", "ErrorCode")),
+		query.NewOutput("OperationStatus", query.NewColumn("", "OperationStatus")),
+	}
+	star := []query.Output{query.NewOutput("*", query.NewStar(""))}
+	for name, tc := range map[string]struct {
+		verb      string
+		target    query.Target
+		where     []query.Predicate
+		returning []query.Output
+	}{
+		"insert named": {"insert", insert, nil, named},
+		"insert star":  {"insert", insert, nil, star},
+		"delete named": {"delete", query.NewDelete(query.NewResource("t", address)), deleteWhere, named},
+	} {
+		var bodies []map[string]any
+		rows, err := runMutation(t, cloudControlDocument, address, tc.verb, tc.target, tc.where, tc.returning, cloudControlHandler(t, &bodies))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(rows) != 1 || rows[0]["OperationStatus"] != "IN_PROGRESS" {
+			t.Fatalf("%s: rows = %v", name, rows)
+		}
+		if tc.returning[0].Name() == "*" && rows[0]["Identifier"] != "vpc-1" {
+			t.Fatalf("%s: rows = %v", name, rows)
+		}
+	}
+}

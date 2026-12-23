@@ -103,6 +103,9 @@ type document struct {
 		// bytes — EC2's runs to tens of thousands of lines — and an exchange needs the handful of
 		// shapes its own response names, so they are read on demand rather than decoded up front.
 		Schemas map[string]yaml.Node `yaml:"schemas"`
+		// CloudControlSchemas are AWS Cloud Control's request and response shapes, reached by $ref
+		// beside Schemas.
+		CloudControlSchemas map[string]yaml.Node `yaml:"x-cloud-control-schemas"`
 		// Parameters are shared input declarations an operation reaches by $ref.
 		Parameters map[string]pathParam `yaml:"parameters"`
 		// Responses are shared response declarations an operation reaches by $ref.
@@ -748,11 +751,7 @@ func (d *document) build(name, verb, path string, op pathOp, m method) aot.AOTEx
 	var bodyRootName string
 	if media := bodyMediaType(op, m.Request.MediaType); media != "" {
 		node := op.RequestBody.Content[media].Schema
-		components := map[string]*yaml.Node{}
-		for name, value := range d.Components.Schemas {
-			v := value
-			components[name] = &v
-		}
+		components := d.schemaComponents()
 		bodySchema = newSchema(&node, components)
 		if declared, ok := bodySchema.(*materialised); ok && len(m.Request.Required) > 0 {
 			copy := *declared
@@ -901,12 +900,26 @@ func bodyMediaType(op pathOp, declared string) string {
 func (d *document) responseSchema(op pathOp, key string) aot.Schema {
 	return d.responseSchemaAt(op, key, "", "")
 }
-func (d *document) responseSchemaAt(op pathOp, key, selection, mediaType string, overrides ...*yaml.Node) aot.Schema {
-	components := map[string]*yaml.Node{}
+
+// cloudControlRef prefixes a $ref into CloudControlSchemas.
+const cloudControlRef = "#/components/x-cloud-control-schemas/"
+
+// schemaComponents are the shapes a $ref can reach: Schemas by name, CloudControlSchemas by full
+// ref, so neither shadows the other.
+func (d *document) schemaComponents() map[string]*yaml.Node {
+	components := make(map[string]*yaml.Node, len(d.Components.Schemas)+len(d.Components.CloudControlSchemas))
 	for name := range d.Components.Schemas {
 		node := d.Components.Schemas[name]
 		components[name] = &node
 	}
+	for name := range d.Components.CloudControlSchemas {
+		node := d.Components.CloudControlSchemas[name]
+		components[cloudControlRef+name] = &node
+	}
+	return components
+}
+func (d *document) responseSchemaAt(op pathOp, key, selection, mediaType string, overrides ...*yaml.Node) aot.Schema {
+	components := d.schemaComponents()
 	if len(overrides) > 0 && overrides[0] != nil && overrides[0].Kind != 0 {
 		return schemaAtSelection(overrides[0], components, selection)
 	}

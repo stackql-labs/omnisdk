@@ -116,9 +116,17 @@ func (a analyzer) pinned(ctx context.Context, s facade.Statement, methods []faca
 
 // fits says why m cannot carry out s, or "" where it can.
 func fits(m facade.Method, s facade.Statement, available map[string]bool) string {
+	var empty []string
+	if e, ok := s.(facade.EmptyInputStatement); ok {
+		empty = e.Empty()
+	}
+	path, _ := m.(facade.PathInputMethod)
 	for _, r := range m.Required() {
 		if !available[r] {
 			return "needs " + r
+		}
+		if path != nil && slices.Contains(empty, r) && path.InPath(r) {
+			return r + " is empty"
 		}
 	}
 	for _, in := range s.Sent() {
@@ -130,10 +138,10 @@ func fits(m facade.Method, s facade.Statement, available map[string]bool) string
 }
 
 type statement struct {
-	principal       string
-	resource, verb  string
-	available, sent []string
-	pinned          string
+	principal              string
+	resource, verb         string
+	available, sent, empty []string
+	pinned                 string
 }
 
 // NewStatement builds a Statement on behalf of principal. pinned may be empty, meaning the analyzer
@@ -142,12 +150,26 @@ func NewStatement(principal, resource, verb string, available, sent []string, pi
 	return statement{principal: principal, resource: resource, verb: verb, available: available, sent: sent, pinned: pinned}
 }
 
+// NewInputStatement is NewStatement over input values: every input is available, and those set to
+// the empty string are reported by Empty.
+func NewInputStatement(principal, resource, verb string, inputs map[string]any, sent []string, pinned string) facade.Statement {
+	s := statement{principal: principal, resource: resource, verb: verb, sent: sent, pinned: pinned}
+	for k, v := range inputs {
+		s.available = append(s.available, k)
+		if v == "" {
+			s.empty = append(s.empty, k)
+		}
+	}
+	return s
+}
+
 func (s statement) Principal() string   { return s.principal }
 func (s statement) Resource() string    { return s.resource }
 func (s statement) Verb() string        { return s.verb }
 func (s statement) Available() []string { return s.available }
 func (s statement) Sent() []string      { return s.sent }
 func (s statement) Pinned() string      { return s.pinned }
+func (s statement) Empty() []string     { return s.empty }
 
 type permitAll struct{}
 

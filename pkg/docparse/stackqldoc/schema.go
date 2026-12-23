@@ -231,7 +231,10 @@ func resolve(n *yaml.Node, components map[string]*yaml.Node) *yaml.Node {
 		if ref == nil || ref.Value == "" {
 			return n
 		}
-		target, ok := components[lastSegment(ref.Value)]
+		target, ok := components[ref.Value]
+		if !ok {
+			target, ok = components[lastSegment(ref.Value)]
+		}
 		if !ok {
 			return nil
 		}
