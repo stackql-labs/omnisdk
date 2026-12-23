@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/stackql-labs/omnisdk/internal/system_g/exchange/docx"
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/fn"
 	"github.com/stackql-labs/omnisdk/pkg/docparse/aot"
 	"github.com/stackql-labs/omnisdk/pkg/docparse/stackqldoc"
@@ -1716,7 +1717,7 @@ func (r *resolver) projected(e query.Expr) (string, Expression, error) {
 	var alias string
 	var failed error
 	x, err := engineExpr(e, func(c query.Column) fn.Expr {
-		q, err := r.qualify(c)
+		q, read, err := r.output(c)
 		switch {
 		case err != nil:
 			failed = err
@@ -1726,7 +1727,7 @@ func (r *resolver) projected(e query.Expr) (string, Expression, error) {
 		default:
 			alias = q.Qualifier()
 		}
-		return fn.Field(q.Name())
+		return read
 	})
 	switch {
 	case err != nil:
@@ -1753,6 +1754,63 @@ func (r *resolver) qualify(c query.Column) (query.Column, error) {
 		return nil, fmt.Errorf("%q is ambiguous between %v; qualify it", c.Name(), owners)
 	}
 }
+
+// output qualifies a column the select list reads and gives the field it reads. A mutation's
+// response may declare a name only inside one top-level object (ARM's properties); it is read there.
+func (r *resolver) output(c query.Column) (query.Column, fn.Expr, error) {
+	q, err := r.qualify(c)
+	if r.mutating != "" {
+		target := r.tables[r.mutating]
+		unowned := c.Qualifier() == "" && len(r.owners(c.Name())) == 0
+		undeclared := err == nil && q.Qualifier() == r.mutating && !hasColumn(target, q.Name()) && !accepts(target, q.Name())
+		if unowned || undeclared {
+			switch paths := nestedPaths(target, c.Name()); {
+			case len(paths) == 1:
+				return query.NewColumn(r.mutating, paths[0][0]), nestedField(paths[0]), nil
+			case len(paths) > 1:
+				return nil, nil, fmt.Errorf("%q is ambiguous between %v in the response; name its parent", c.Name(), paths)
+			}
+		}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return q, fn.Field(q.Name()), nil
+}
+
+// nestedPaths are the [parent, field] paths at which t's response rows declare name one object down.
+func nestedPaths(t Table, name string) [][2]string {
+	var out [][2]string
+	for _, m := range t.Methods() {
+		s, ok := m.(docSignature)
+		if !ok || s.row() == nil {
+			continue
+		}
+		row := s.row()
+		for _, parent := range row.Properties() {
+			child, ok := row.Property(parent)
+			if !ok {
+				continue
+			}
+			for _, field := range child.Properties() {
+				path := [2]string{s.responseName(parent), field}
+				if (field == name || s.surface(field) == s.surface(name)) && !slices.Contains(out, path) {
+					out = append(out, path)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// nestedField reads path[1] of the object at path[0]; anything absent is NULL, as fn.Field.
+type nestedField [2]string
+
+func (e nestedField) Eval(row map[string]any, _ facade.FnRegistry) (any, error) {
+	parent, _ := row[e[0]].(map[string]any)
+	return parent[e[1]], nil
+}
+func (e nestedField) Fn() string { return "" }
 
 // owners are the aliases whose tables have name as a column or a parameter.
 func (r *resolver) owners(name string) []string {

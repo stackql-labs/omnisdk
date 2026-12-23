@@ -545,3 +545,61 @@ func TestReturningResolvesAgainstMutationResponse(t *testing.T) {
 		}
 	}
 }
+
+// armDocument mirrors an ARM PUT: the response nests provisioningState in properties.
+const armDocument = `openapi: 3.0.0
+servers: [{url: https://example.test}]
+paths:
+  /groups/{name}:
+    put:
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, properties: {location: {type: string}}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Group'}}}}
+components:
+  schemas:
+    Group:
+      type: object
+      properties:
+        id: {type: string}
+        properties: {type: object, properties: {provisioningState: {type: string}}}
+  x-stackQL-resources:
+    groups:
+      methods:
+        create_or_update:
+          operation: {$ref: '#/paths/~1groups~1{name}/put'}
+          request: {mediaType: application/json}
+          response: {mediaType: application/json, openAPIDocKey: '200'}
+      sqlVerbs:
+        insert: [{$ref: '#/components/x-stackQL-resources/groups/methods/create_or_update'}]
+`
+
+// RETURNING reads a name the response declares only inside one top-level object.
+func TestReturningReadsAFieldNestedInTheResponse(t *testing.T) {
+	const address = "stackql_unstable_demo.service.groups"
+	insert := query.NewInsert(query.NewResource("t", address),
+		query.NewAssignment("name", query.NewLiteral("rg1")), query.NewAssignment("location", query.NewLiteral("eastus")))
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"g1","properties":{"provisioningState":"Succeeded"}}`)
+	}
+	returning := []query.Output{
+		query.NewOutput("id", query.NewColumn("", "id")),
+		query.NewOutput("provisioningState", query.NewColumn("", "provisioningState")),
+	}
+	rows, err := runMutation(t, armDocument, address, "insert", insert, nil, returning, handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["id"] != "g1" || rows[0]["provisioningState"] != "Succeeded" {
+		t.Fatalf("rows = %v", rows)
+	}
+	ambiguous := strings.Replace(armDocument, "        id: {type: string}\n",
+		"        id: {type: string}\n        sku: {type: object, properties: {provisioningState: {type: string}}}\n", 1)
+	_, err = runMutation(t, ambiguous, address, "insert", insert, nil, returning[1:], handler)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("err = %v, want ambiguous", err)
+	}
+}
