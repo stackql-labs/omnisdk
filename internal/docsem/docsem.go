@@ -171,6 +171,12 @@ func (m method) Accepts(input string) bool {
 		slices.ContainsFunc(m.op.Request().Parameters(), func(p aot.Parameter) bool { return p.Name() == name })
 }
 
+func (m method) InPath(input string) bool {
+	return slices.ContainsFunc(m.op.Request().Parameters(), func(p aot.Parameter) bool {
+		return p.Name() == input && p.In() == aot.InPath
+	})
+}
+
 // baseName is the parameter a supplied name belongs to. A list parameter is sent indexed —
 // TagSpecification.1.Tag.2.Key is a member of TagSpecification, Filter.1.Name of Filter — and a
 // document declares the parameter, never its members. Matching the whole name would rule out every

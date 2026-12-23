@@ -18,18 +18,12 @@ func analyzerFor(cat aot.Catalog) facade.Analyzer {
 }
 
 // chooseExchange binds verb on addr to the operation the analyzer chooses. available are the inputs
-// that will have a value — an empty one does not count — and sent are those the statement sets,
-// which the operation must accept.
+// that will have a value (an empty one counts, except as a path segment) and sent are those the
+// statement sets, which the operation must accept.
 //
 // Planning happens when a plan is built, before any context exists, so the analysis runs under none.
 func chooseExchange(c aot.Catalog, principal, addr, verb string, available map[string]any, sent []string, pin string) (aot.AOTExchange, error) {
-	names := make([]string, 0, len(available))
-	for k, v := range available {
-		if v != "" {
-			names = append(names, k)
-		}
-	}
-	m, err := analyzerFor(c).Analyze(context.Background(), analyze.NewStatement(principal, addr, verb, names, sent, pin))
+	m, err := analyzerFor(c).Analyze(context.Background(), analyze.NewInputStatement(principal, addr, verb, available, sent, pin))
 	if err != nil {
 		return nil, err
 	}
