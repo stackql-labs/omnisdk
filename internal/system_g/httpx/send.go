@@ -13,6 +13,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/record"
 	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
+	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 	"github.com/stackql-labs/omnisdk/internal/system_g/value"
 )
 
@@ -119,6 +120,7 @@ func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte
 	if err := facade.CheckTransport(ctx, "transport/http/"+req.URL.Host, req.Method); err != nil {
 		return 0, nil, err
 	}
+	trace.Charge(ctx, 1, 0, 0)
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, refusedDestination(err)
@@ -128,6 +130,7 @@ func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte
 	if err != nil {
 		return 0, nil, err
 	}
+	trace.Charge(ctx, 0, uint64(len(payload)), 0)
 	return resp.StatusCode, payload, nil
 }
 

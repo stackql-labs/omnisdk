@@ -299,6 +299,13 @@ type AuthenticationError interface {
 	AuthenticationFailure() bool
 }
 
+// SiteObserver reports stage output counts and HTTP dispatches (including
+// retries) with decoded body sizes. Callbacks must be concurrency safe.
+// Stage labels identify compiled exchanges. No row or request content is sent.
+type SiteObserver interface {
+	ObserveSite(site string, requests, responseBytes, rows uint64)
+}
+
 // HTTPObserver receives explicitly enabled document request diagnostics.
 // Callbacks may run concurrently and must not mutate supplied row documents.
 type HTTPObserver interface {
@@ -325,6 +332,16 @@ type HTTPReadErrorObserver interface {
 // Args are the inputs to run a resource: explicit scope Params, optional Auth (config-driven-auth
 // resources), an endpoint override, run Tuning, and an optional traffic log.
 type Args struct {
+	// SiteObserver receives usage deltas for this execution.
+	SiteObserver SiteObserver `json:"-"`
+
+	// MaxReplayRows limits recorded rows across local lookup indexes and
+	// replay caches within one pipeline run. Zero is unlimited.
+	MaxReplayRows uint64 `json:"max_replay_rows,omitempty"`
+
+	// SQLPlanning applies estimated budgets during Prepare of SQL statements.
+	SQLPlanning PlanningBudget `json:"sql_planning,omitzero"`
+
 	// IACPrune deletes ledger resources omitted from a complete desired state.
 	IACPrune bool `json:"iac_prune,omitempty"`
 
@@ -2185,12 +2202,13 @@ func (c *cannedPlan) decorate(parent context.Context) (context.Context, context.
 	if c.args.InsecureSkipTLSVerify {
 		ctx = httpx.WithClient(ctx, httpx.InsecureClient())
 	}
-	ctx = withReplay(ctx)
 	ctx = buffer.WithAhead(ctx, c.args.Tuning.RowsAhead, c.args.Tuning.PagesAhead)
 	ctx, abortCancel := abort.WithSignal(ctx)
 	ctx = abort.WithLimit(ctx, c.args.Tuning.Limit)
+	ctx = withReplayLimit(ctx, c.args.MaxReplayRows)
 	logw, closeLog := logSink(c.args.Log)
 	ctx = trace.WithWriter(ctx, logw)
+	ctx = trace.WithObserver(ctx, c.args.SiteObserver)
 	ctx = retry.WithPolicy(ctx, retry.New(retry.Config{
 		Tries:    orInt(c.args.Tuning.RetryTries, 4),
 		Backoff:  retry.NewDecorrelatedJitter(250*time.Millisecond, 30*time.Second),

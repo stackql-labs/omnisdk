@@ -169,3 +169,28 @@ func TestExactJoinParsingBoundsExponentExpansion(t *testing.T) {
 		t.Fatal("bounded textual comparison and hash disagree")
 	}
 }
+
+func TestRunReplayLimit(t *testing.T) {
+	ctx := withReplayLimit(context.Background(), 3)
+	store := ctx.Value(replayKey{}).(*replayStore)
+	var entries []*replayEntry
+	for _, key := range []string{"x", "y"} {
+		entries = append(entries, store.entry(key, func() facade.Records {
+			return staticOp{rows: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}}}.Open(ctx)
+		}))
+	}
+	total := 0
+	for _, entry := range entries {
+		reader := entry.reader()
+		for reader.Next(ctx) {
+			total++
+		}
+		if reader.Err() != ErrReplayLimit {
+			t.Errorf("expected explicit limit failure, got %v", reader.Err())
+		}
+		reader.Close()
+	}
+	if total != 3 {
+		t.Errorf("retained %d rows across two recordings", total)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/semantics"
@@ -497,10 +498,20 @@ type replayKey struct{}
 
 // withReplay gives a run its own replay store: rows are shared within one run, never across runs.
 func withReplay(ctx context.Context) context.Context {
-	return context.WithValue(ctx, replayKey{}, &replayStore{entries: map[string]*replayEntry{}})
+	return withReplayLimit(ctx, 0)
+}
+
+// ErrReplayLimit reports that a local join could not retain another row.
+var ErrReplayLimit = errors.New("omnisdk: replay row budget exhausted")
+
+func withReplayLimit(ctx context.Context, limit uint64) context.Context {
+	return context.WithValue(ctx, replayKey{}, &replayStore{run: ctx, limit: limit, entries: map[string]*replayEntry{}})
 }
 
 type replayStore struct {
+	run     context.Context
+	limit   uint64
+	rows    atomic.Uint64
 	mu      sync.Mutex
 	entries map[string]*replayEntry
 }
@@ -515,7 +526,7 @@ func (s *replayStore) entry(key string, open func() facade.Records) *replayEntry
 	e := &replayEntry{}
 	e.cond = sync.NewCond(&e.mu)
 	s.entries[key] = e
-	go e.record(open)
+	go e.record(s, open)
 	return e
 }
 
@@ -563,17 +574,32 @@ func (e *replayEntry) catchUp(column string) map[string][]int {
 	return idx
 }
 
-func (e *replayEntry) record(open func() facade.Records) {
+func (e *replayEntry) record(store *replayStore, open func() facade.Records) {
+	ctx := store.run
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var err error
 	in := open()
 	defer in.Close()
-	for in.Next(context.Background()) {
+	for ctx.Err() == nil && in.Next(ctx) {
+		if store.limit > 0 && store.rows.Add(1) > store.limit {
+			err = ErrReplayLimit
+			break
+		}
 		e.mu.Lock()
 		e.recs = append(e.recs, in.Record())
 		e.mu.Unlock()
 		e.cond.Broadcast()
 	}
 	e.mu.Lock()
-	e.done, e.err = true, in.Err()
+	if err == nil {
+		err = in.Err()
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	e.done, e.err = true, err
 	e.mu.Unlock()
 	e.cond.Broadcast()
 }

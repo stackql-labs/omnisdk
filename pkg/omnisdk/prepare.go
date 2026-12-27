@@ -95,7 +95,7 @@ func Prepare(registry string, s Statement, w WALConfig, args Args) (Plan, error)
 	case sqlStatement:
 		// IAC-specific policy does not enable rollback for ordinary SQL.
 		args.IACRollback = false
-		res, err := ResolveIn(st.q, st.tables, args.Dialect)
+		res, _, err := ResolveWithBudget(st.q, st.tables, args.Dialect, args.SQLPlanning)
 		if err != nil {
 			return nil, err
 		}

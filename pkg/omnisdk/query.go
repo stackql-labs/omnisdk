@@ -425,7 +425,12 @@ func Resolve(q query.Unresolved, tables map[string]Table) (Resolution, error) {
 // ResolveIn is Resolve for a query written in dialect d, which decides the columns of a table
 // function in its FROM clause.
 func ResolveIn(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect) (Resolution, error) {
-	r := resolver{dialect: d, tables: map[string]Table{}, params: map[string]string{}, nodeParams: map[string]map[string]string{},
+	res, _, err := ResolveWithBudget(q, tables, d, PlanningBudget{})
+	return res, err
+}
+
+func resolveAlternative(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect, choice *alternative) (Resolution, error) {
+	r := resolver{choice: choice, dialect: d, tables: map[string]Table{}, params: map[string]string{}, nodeParams: map[string]map[string]string{},
 		fanout: map[string]map[string][]string{}, wide: map[string][]string{}, arrivals: map[string][]arrival{}, retain: map[string][]string{},
 		computed: map[string][]SelectColumn{}, body: map[string]any{}, readBodies: map[string]map[string]any{},
 		outer: map[string][]query.Predicate{}, on: map[string][]query.Predicate{}, funcs: map[string]query.Call{}}
@@ -889,6 +894,7 @@ func columnsOf(t Table) []string {
 }
 
 type resolver struct {
+	choice     *alternative
 	selected   map[string]MethodSignature
 	empty      bool
 	dialect    sqlfn.Dialect
@@ -1280,6 +1286,14 @@ func (r *resolver) bindJoin(p query.Predicate) (bool, error) {
 		var ok bool
 		if to, from, ok = r.optionalEdge(l, rc); !ok {
 			return false, nil
+		}
+		if source, ok := r.tables[to.Qualifier()].(EquivalentScanTable); ok && r.choice != nil &&
+			r.mutating == "" && len(r.outer) == 0 && len(r.funcs) == 0 &&
+			hasColumn(source, to.Name()) && source.EquivalentScan(to.Name()) {
+			r.choice.canScan = true
+			if r.choice.scan {
+				return false, nil
+			}
 		}
 	}
 	if r.onTarget != "" && to.Qualifier() != r.onTarget {

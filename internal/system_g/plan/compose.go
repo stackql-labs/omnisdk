@@ -14,19 +14,6 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 )
 
-// The build → select → compose layer. Exchanges and β edges are declared (static; from docs
-// eventually); a Plan is the selected slice for a goal; Compose builds the executable operator,
-// late-binding the runtime α edges.
-//
-// Compose realises the plan as a staged pipeline in topological order: the root operator, then
-// one stage per downstream exchange. Each stage is a bind join (binding every β slot into that
-// node — so an attribute like an auth token declared from the root fans to all nodes) followed
-// by a flatten that merges the produced output back into the running row. Because the row
-// accumulates, any node can bind from any upstream, not just its immediate predecessor. Stages
-// follow the Tarjan condensation: an acyclic node is one stage, and a strongly connected component
-// is one stage that runs the cycle to a fixpoint under a termination policy proved well-founded
-// before the plan runs (see cycle.go).
-
 // Compose realises a plan as a staged pipeline in topological order: root, then a
 // bind-join + flatten + output-tap stage per downstream exchange, then the sink. The row
 // accumulates, so any node binds from any upstream (a κ input or auth token fans to all). Every
@@ -57,6 +44,26 @@ func ComposeRows(id int64, p Plan) facade.Operator {
 // composePipeline builds the staged bind-join pipeline (root → stages, egress-unshaped), shared by
 // Compose (byte terminal) and ComposeRows (row terminal). It stops before the terminal.
 func composePipeline(id int64, p Plan) (facade.Operator, error) {
+	layout, err := buildPipeline(p)
+	if err != nil {
+		return nil, err
+	}
+	return layout.instantiate(id)
+}
+
+// pipeline fixes dependency levels, root choice, checkpoints and cycle policies
+// before constructing operators. Each instantiation owns fresh row slots.
+type pipeline struct {
+	source       Plan
+	callbacks    map[string]func(context.Context) error
+	nodes        map[string]ExchangeSpec
+	components   []component
+	terminations []facade.TerminationSpec
+	seed         bool
+	levels       [][]component
+}
+
+func buildPipeline(p Plan) (*pipeline, error) {
 	var callbacks map[string]func(context.Context) error
 	for _, spec := range p.Exchanges() {
 		if c, ok := spec.(interface{ checkpoint(context.Context) error }); ok {
@@ -65,20 +72,6 @@ func composePipeline(id int64, p Plan) (facade.Operator, error) {
 			}
 			callbacks[spec.Name()] = c.checkpoint
 		}
-	}
-	checkpoint := func(op facade.Operator, components []component) facade.Operator {
-		var done []func(context.Context) error
-		for _, c := range components {
-			for _, name := range c.members {
-				if f := callbacks[name]; f != nil {
-					done = append(done, f)
-				}
-			}
-		}
-		if len(done) == 0 {
-			return op
-		}
-		return checkpointOp{Operator: op, callbacks: done}
 	}
 	p = controlled(p)
 	hasAdmission, err := validateWithAdmission(p)
@@ -116,30 +109,46 @@ func composePipeline(id int64, p Plan) (facade.Operator, error) {
 		specs[i] = spec
 	}
 
-	nid := id
-	// With κ inputs, the seed row is the inputs and every exchange is a stage; otherwise the
-	// first exchange is the root (its output need not be an agnostic row — e.g. raw pages).
-	var op facade.Operator
 	stages := comps
-	if len(p.Inputs()) > 0 {
-		op = tap(&nid, seedOp{rec: bind.NewDocRecord(p.Inputs())}, "inputs")
-	} else if comps[0].cyclic || byName[comps[0].members[0]].Flatten() != nil {
-		// The root DECLARES how its output merges into the running row — so it needs a row to merge
-		// INTO. Seed an empty one and run it as an ordinary stage. Made a bare root instead, its
-		// Flatten was silently dropped: whatever it declares in Out was never extracted, and every β
-		// edge reading that attribute bound nothing. That is how a client_credentials Auth root
-		// obtained a token and still issued unauthenticated requests — the provider's 401 was the
-		// first sign, three hops from the cause. A cycle at the root needs a row for the same reason.
-		op = tap(&nid, seedOp{rec: bind.NewDocRecord(map[string]any{})}, "inputs")
+	// A root with a flatten transform needs an input row even with no parameters.
+	seed := len(p.Inputs()) > 0 || comps[0].cyclic || byName[comps[0].members[0]].Flatten() != nil
+	if !seed {
+		stages = comps[1:]
+	}
+	return &pipeline{source: p, callbacks: callbacks, nodes: byName, components: comps, terminations: specs, seed: seed, levels: levels(p, comps, stages, prioritized)}, nil
+}
+
+func (layout *pipeline) instantiate(id int64) (facade.Operator, error) {
+	callbacks := layout.callbacks
+	p, byName, comps, specs := layout.source, layout.nodes, layout.components, layout.terminations
+	checkpoint := func(op facade.Operator, components []component) facade.Operator {
+		var done []func(context.Context) error
+		for _, c := range components {
+			for _, name := range c.members {
+				if f := callbacks[name]; f != nil {
+					done = append(done, f)
+				}
+			}
+		}
+		if len(done) == 0 {
+			return op
+		}
+		return checkpointOp{Operator: op, callbacks: done}
+	}
+	nid := id
+	var op facade.Operator
+	var err error
+	if layout.seed {
+		inputs := p.Inputs()
+		if len(inputs) == 0 {
+			inputs = map[string]any{}
+		}
+		op = tap(&nid, seedOp{rec: bind.NewDocRecord(inputs)}, "inputs")
 	} else {
 		name := comps[0].members[0]
 		op = checkpoint(tap(&nid, Make(byName[name], nil), name), comps[:1])
-		stages = comps[1:]
 	}
-
-	// Components with no path between them are independent: each level of the condensation — every
-	// component whose sources all ran in an earlier level — runs its members side by side.
-	for _, level := range levels(p, comps, stages, prioritized) {
+	for _, level := range layout.levels {
 		if len(level) == 1 {
 			if op, err = stage(p, byName, comps, specs, level[0], op, &nid); err != nil {
 				return nil, err
