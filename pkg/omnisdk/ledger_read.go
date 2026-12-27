@@ -1,7 +1,6 @@
 package omnisdk
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,7 +14,7 @@ import (
 // LedgerReader exposes the read-only ledger schema and rows. ColumnTypes is
 // available before reading a collection, including collections with no entries.
 type LedgerReader interface {
-	Read(context.Context) ([]Row, error)
+	Read(ClientContext) ([]Row, error)
 	ColumnTypes() map[string]ColumnType
 }
 
@@ -40,7 +39,14 @@ func (w ledgerWAL) ColumnTypes() map[string]ColumnType {
 // Entries are individually consistent; this is not a collection-wide transactional snapshot.
 // Pending identity is the previous committed identity, not proof of the pending effect.
 // Intent bodies and provider parameters are deliberately omitted.
-func (w ledgerWAL) Read(ctx context.Context) ([]Row, error) {
+func (w ledgerWAL) Read(call ClientContext) ([]Row, error) {
+	ctx, e := executionCall(call)
+	if e != nil {
+		return nil, e
+	}
+	if e = checkState(call, w); e != nil {
+		return nil, e
+	}
 	if w.collection == "" || strings.ContainsAny(w.collection, "/\\\x00") || w.collection == "." || w.collection == ".." || w.state == "" {
 		return nil, fmt.Errorf("ledger read requires a collection name and state directory")
 	}
@@ -95,6 +101,6 @@ func (w ledgerWAL) Read(ctx context.Context) ([]Row, error) {
 
 // ReadLedger returns read-only resource metadata for one collection in stateDir.
 // It does not create missing state or return intent bodies or provider parameters.
-func ReadLedger(ctx context.Context, collection, stateDir string) ([]Row, error) {
+func ReadLedger(ctx ClientContext, collection, stateDir string) ([]Row, error) {
 	return (ledgerWAL{collection: collection, state: stateDir}).Read(ctx)
 }

@@ -15,7 +15,7 @@ import (
 // knowledge of the engine or transport. This drives the catalog + the azure resource end to end.
 func TestFacadeCatalogAndRun(t *testing.T) {
 	// list resources with a regex filter (package convenience over the default Catalog)
-	got, err := omnisdk.Resources("storage")
+	got, err := omnisdk.Resources(testClient(nil), "storage")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,13 +28,13 @@ func TestFacadeCatalogAndRun(t *testing.T) {
 	}
 
 	// a resource carries a canonical JSON Schema and no input params
-	az, ok := omnisdk.GetResource("azure.storage.containers")
+	az, ok := omnisdk.GetResource(testClient(nil), "azure.storage.containers")
 	if !ok || az.Schema["$schema"] == nil || az.Schema["properties"] == nil {
 		t.Fatalf("GetResource(azure.storage.containers) = %+v, ok=%v", az, ok)
 	}
 
 	// methods hang off a resource, each with a signature (params + output schema)
-	ms, err := omnisdk.Methods("azure.storage.containers")
+	ms, err := omnisdk.Methods(testClient(nil), "azure.storage.containers")
 	if err != nil || len(ms) == 0 || ms[0].Path != "azure.storage.containers.list" {
 		t.Fatalf("Methods(azure.storage.containers) = %v, err=%v", ms, err)
 	}
@@ -68,14 +68,14 @@ func TestFacadeCatalogAndRun(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("OMNISDK_TEST_TOK", "mock-token")
 
-	pl, err := omnisdk.New("azure.storage.containers.list", omnisdk.Args{
+	pl, err := omnisdk.New(testClient(nil), "azure.storage.containers.list", omnisdk.Args{
 		Endpoint:       srv.URL,
 		AuthByProvider: map[string]*omnisdk.Auth{"azure": {Type: "bearer", CredentialsEnvVar: "OMNISDK_TEST_TOK"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,14 +103,14 @@ func TestFacadeCatalogAndRun(t *testing.T) {
 }
 
 func TestFacadeUnknownMethod(t *testing.T) {
-	if _, err := omnisdk.New("nope.nope.nope", omnisdk.Args{}); err == nil {
+	if _, err := omnisdk.New(testClient(nil), "nope.nope.nope", omnisdk.Args{}); err == nil {
 		t.Fatal("unknown method should error")
 	}
 }
 
 // Scope params are enforced by New — never inferred (here: exactly one of project/org).
 func TestFacadeRequiresScopeParam(t *testing.T) {
-	if _, err := omnisdk.New("google.storage.buckets.list", omnisdk.Args{}); err == nil {
+	if _, err := omnisdk.New(testClient(nil), "google.storage.buckets.list", omnisdk.Args{}); err == nil {
 		t.Fatal("google.storage.buckets.list with no project/org should error")
 	}
 }
@@ -118,11 +118,11 @@ func TestFacadeRequiresScopeParam(t *testing.T) {
 // The cross-cloud composite is discoverable and planned exactly like any other method: one resource,
 // one method path, the same canonical blob schema — the consumer never assembles the member list.
 func TestFacadeCrossCloudComposite(t *testing.T) {
-	r, ok := omnisdk.GetResource("omni.storage.buckets")
+	r, ok := omnisdk.GetResource(testClient(nil), "omni.storage.buckets")
 	if !ok || r.Schema["properties"] == nil {
 		t.Fatalf("GetResource(omni.storage.buckets) = %+v, ok=%v", r, ok)
 	}
-	ms, err := omnisdk.Methods("omni.storage.buckets")
+	ms, err := omnisdk.Methods(testClient(nil), "omni.storage.buckets")
 	if err != nil || len(ms) != 1 || ms[0].Path != "omni.storage.buckets.list" {
 		t.Fatalf("Methods(omni.storage.buckets) = %v, err=%v", ms, err)
 	}
@@ -133,21 +133,21 @@ func TestFacadeCrossCloudComposite(t *testing.T) {
 	}
 
 	// its own required params are enforced up front...
-	if _, err := omnisdk.New("omni.storage.buckets.list", omnisdk.Args{
+	if _, err := omnisdk.New(testClient(nil), "omni.storage.buckets.list", omnisdk.Args{
 		Params: map[string]string{"project": "p"},
 	}); err == nil {
 		t.Fatal("composite without region should error")
 	}
 	// ...and its exactly-one rule is declared, not hand-rolled in a plan builder: enforced before any
 	// leg is built, so no credentials are needed to reach it, and reported in the method's own names.
-	_, err = omnisdk.New("omni.storage.buckets.list", omnisdk.Args{
+	_, err = omnisdk.New(testClient(nil), "omni.storage.buckets.list", omnisdk.Args{
 		Params: map[string]string{"region": "us-east-1"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "'google_project', 'google_org'") {
 		t.Fatalf("composite should report its own exactly-one rule, got %v", err)
 	}
 	// supplying BOTH alternatives is just as wrong as supplying neither
-	_, err = omnisdk.New("omni.storage.buckets.list", omnisdk.Args{
+	_, err = omnisdk.New(testClient(nil), "omni.storage.buckets.list", omnisdk.Args{
 		Params: map[string]string{"region": "us-east-1", "google_project": "p", "google_org": "o"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "exactly one") {
@@ -175,14 +175,14 @@ func TestAzureScopeFollowsTheService(t *testing.T) {
 
 // The exactly-one rule is part of the published signature, so a consumer can see it without running.
 func TestFacadeExactlyOneIsDiscoverable(t *testing.T) {
-	m, ok := omnisdk.GetMethod("google.storage.buckets.list")
+	m, ok := omnisdk.GetMethod(testClient(nil), "google.storage.buckets.list")
 	if !ok || len(m.ExactlyOne) != 1 {
 		t.Fatalf("GetMethod(google.storage.buckets.list).ExactlyOne = %v, ok=%v", m.ExactlyOne, ok)
 	}
 	if got := strings.Join(m.ExactlyOne[0], ","); got != "google_project,google_org" {
 		t.Fatalf("ExactlyOne group = %q, want google_project,google_org", got)
 	}
-	c, _ := omnisdk.GetMethod("omni.storage.buckets.list")
+	c, _ := omnisdk.GetMethod(testClient(nil), "omni.storage.buckets.list")
 	if got := strings.Join(c.ExactlyOne[0], ","); got != "google_project,google_org" {
 		t.Fatalf("composite ExactlyOne group = %q, want the same names as its leg", got)
 	}

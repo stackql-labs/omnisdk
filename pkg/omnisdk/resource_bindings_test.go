@@ -26,7 +26,7 @@ func TestResourceBindingsResolveBeforeEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = omnisdk.Prepare(authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("bindings", t.TempDir(), "run"), omnisdk.Args{Endpoint: server.URL})
+	_, err = omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("bindings", t.TempDir(), "run"), omnisdk.Args{Endpoint: server.URL})
 	if err == nil || !strings.Contains(err.Error(), `unresolved input binding "missing"`) {
 		t.Fatalf("error=%v", err)
 	}
@@ -44,11 +44,11 @@ func TestResourceBindingsReachTheRequest(t *testing.T) {
 	}
 	state := t.TempDir()
 	for i := 0; i < 2; i++ {
-		p, err := omnisdk.Prepare(authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("bindings", state, fmt.Sprintf("run-%d", i)), omnisdk.Args{Endpoint: server.URL, Environment: map[string]any{"SIZE": "S"}})
+		p, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("bindings", state, fmt.Sprintf("run-%d", i)), omnisdk.Args{Endpoint: server.URL, Environment: map[string]any{"SIZE": "S"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := p.Open(context.Background())
+		rows, err := p.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}

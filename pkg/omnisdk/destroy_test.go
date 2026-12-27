@@ -77,7 +77,7 @@ func s3Resources() []omnisdk.ManagedResource {
 
 func destroy(t *testing.T, state, runID string, args omnisdk.Args) []omnisdk.Row {
 	t.Helper()
-	pl, err := omnisdk.Prepare(corpus, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, runID), args)
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, runID), args)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestDestroyAHandWrittenGraphsCollection(t *testing.T) {
 	}
 	store.took()
 
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "d1"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "d1"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestFailedRunUndoesWhatItMade(t *testing.T) {
 	s := &s3Store{refuseTags: true}
 	srv := s.serve(t)
 	defer srv.Close()
-	pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(s3Resources()), omnisdk.NewLedger("demo", t.TempDir(), "r1"),
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(s3Resources()), omnisdk.NewLedger("demo", t.TempDir(), "r1"),
 		omnisdk.Args{Endpoint: srv.URL, IACRollback: true, Params: map[string]string{"region": "us-east-1"}})
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestFailedDesiredStatePreservesProgressByDefault(t *testing.T) {
 	server := store.serve(t)
 	defer server.Close()
 	state := t.TempDir()
-	plan, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(s3Resources()), omnisdk.NewLedger("demo", state, "default"), omnisdk.Args{Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"}})
+	plan, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(s3Resources()), omnisdk.NewLedger("demo", state, "default"), omnisdk.Args{Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestPrunePreviewAndApply(t *testing.T) {
 	desired := omnisdk.DesiredState(resources[:1])
 	wal := omnisdk.NewLedger("demo", state, "prune-apply")
 	args.IACPrune = true
-	changeSet, err := omnisdk.Preview(t.Context(), corpus, desired, wal, args)
+	changeSet, err := omnisdk.Preview(testClient(t.Context()), corpus, desired, wal, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestPrunePreviewAndApply(t *testing.T) {
 		t.Fatalf("preview issued mutations: %q", got)
 	}
 	args.IACPrune = false // The approved change set requests pruning.
-	plan, err := omnisdk.ApplyChangeSet(corpus, changeSet, wal, args)
+	plan, err := omnisdk.ApplyChangeSet(testClient(nil), corpus, changeSet, wal, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestPrunePreviewAndApply(t *testing.T) {
 	if len(rows) != 2 || rows[1]["status"] != "destroyed" {
 		t.Fatalf("expected a retained bucket and destroyed tags, got %v", rows)
 	}
-	if _, err := plan.Open(t.Context()); err == nil {
+	if _, err := plan.Open(testClient(t.Context())); err == nil {
 		t.Fatal("reapplying a prune preview after deletion should require a new preview")
 	}
 }

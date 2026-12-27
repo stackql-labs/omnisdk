@@ -34,11 +34,11 @@ func countRows(t *testing.T, dir, address string, args omnisdk.Args) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(dir, g, args)
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), dir, g, args)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.NewGraphQuery(dir, g, omnisdk.Args{Endpoint: srv.URL}); err == nil || !strings.Contains(err.Error(), "unsupported filter") {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), dir, g, omnisdk.Args{Endpoint: srv.URL}); err == nil || !strings.Contains(err.Error(), "unsupported filter") {
 		t.Fatalf("plan error = %v, want the unsupported filter", err)
 	}
 }
@@ -322,11 +322,11 @@ func TestPaginationByResponseHeaderToken(t *testing.T) {
 		}
 	}
 	repeat = true
-	plan, err := omnisdk.NewSelectFromCatalog(authRegistry, "stackql_unstable_cursor.things.headed", omnisdk.Args{Endpoint: srv.URL})
+	plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), authRegistry, "stackql_unstable_cursor.things.headed", omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err == nil {
 		for rows.Next() {
 		}
@@ -417,11 +417,11 @@ func TestRowsArriveBeforeTheLastPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"project": "demo"}})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"project": "demo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +537,7 @@ func TestResolvedQueryStreamsInBoundedMemory(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_google.storage.buckets")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_google.storage.buckets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +552,7 @@ func TestResolvedQueryStreamsInBoundedMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"b": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"b": tbl})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +560,8 @@ func TestResolvedQueryStreamsInBoundedMemory(t *testing.T) {
 	// covers the configured producer/consumer limits. Do not depend on defaults
 	// and scheduler timing while sampling process-wide heap use.
 	streamArgs := omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: omnisdk.Tuning{RowsAhead: 128, PagesAhead: 1}}
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), streamArgs)
+	call := testClient(nil)
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(), streamArgs)
 	if os.Getenv("OMNISDK_MEMTEST_TXN") == "1" {
 		caller, _ := accessContractCaller(t, true)
 		session, sessionErr := omnisdk.NewTransactionSession(caller)
@@ -568,10 +569,11 @@ func TestResolvedQueryStreamsInBoundedMemory(t *testing.T) {
 			t.Fatal(sessionErr)
 		}
 		defer session.Close()
-		handle, beginErr := session.Begin(context.Background(), omnisdk.TransactionConfig{Collection: "memory", State: t.TempDir()})
+		handle, beginErr := session.Begin(callerClient(nil, caller), omnisdk.TransactionConfig{Collection: "memory", State: t.TempDir()})
 		if beginErr != nil {
 			t.Fatal(beginErr)
 		}
+		call = callerClient(nil, caller)
 		pl = session.Plan(handle, corpus, res.Graph(), nil, streamArgs)
 	}
 	if err != nil {
@@ -585,7 +587,7 @@ func TestResolvedQueryStreamsInBoundedMemory(t *testing.T) {
 		return m.HeapAlloc
 	}
 	base := heap()
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(call)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,12 +692,12 @@ func TestReadAheadIsTunable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: srv.URL,
+		pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: srv.URL,
 			Params: map[string]string{"project": "demo"}, Tuning: tuning})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -813,7 +815,7 @@ func TestReadCutShortReportsWhy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: tc.tuning})
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: tc.tuning})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -823,7 +825,7 @@ func TestReadCutShortReportsWhy(t *testing.T) {
 			}
 			ctx, cancel := tc.context(t.Context())
 			defer cancel()
-			rows, err := pl.Open(ctx)
+			rows, err := pl.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -853,11 +855,11 @@ func readOneAndDrop(t *testing.T, endpoint string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: endpoint, Params: map[string]string{"project": "demo"}})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: endpoint, Params: map[string]string{"project": "demo"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -957,11 +959,11 @@ func TestDefaultPaginationNeverRepeatsAMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

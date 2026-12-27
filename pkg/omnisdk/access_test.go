@@ -75,7 +75,7 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(root, g, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), root, g, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ components:
 			t.Fatal(err)
 		}
 		before := children.Load()
-		rows, err := pl.Open(s.Context(context.Background()))
+		rows, err := pl.Open(testClient(s.Context(context.Background())))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -153,11 +153,8 @@ func TestDeniedMutationDoesNotRecordIntent(t *testing.T) {
 func TestRequireCallerFailsBeforeExecution(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
-	pl, err := omnisdk.New("aws.s3.buckets.list", omnisdk.Args{RequireCaller: true, Params: map[string]string{"region": "us-east-1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pl.Open(context.Background()); !errors.Is(err, authorization.ErrDenied) {
+	_, err := omnisdk.New(testClient(nil), "aws.s3.buckets.list", omnisdk.Args{RequireCaller: true, Params: map[string]string{"region": "us-east-1"}})
+	if !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("unverified caller: %v", err)
 	}
 }

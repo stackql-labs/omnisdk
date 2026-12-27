@@ -55,11 +55,8 @@ func (r *resolver) costedJoinOrder(predicates []query.Predicate) []string {
 
 	costs := map[string]joinCost{}
 	for _, alias := range r.order {
-		var rows, bytes uint64
-		if source, ok := r.tables[alias].(JoinCostTable); ok {
-			rows, bytes = source.JoinCost()
-		}
-		cost := joinCost{float64(max(1, rows)), float64(max(1, bytes))}
+		v := r.choice.read(alias, r.tables[alias], len(r.arrivals[alias]) > 0)
+		cost := joinCost{float64(v.Rows), float64(v.TransferBytes)}
 		for _, name := range slices.Sorted(maps.Keys(r.fanout[alias])) {
 			count := float64(max(1, len(r.fanout[alias][name])))
 			cost.rows *= count
@@ -106,6 +103,19 @@ func (r *resolver) costedJoinOrder(predicates []query.Predicate) []string {
 			}
 			if rank < bestRank || (rank == bestRank && cost < bestCost) {
 				best, bestRank, bestCost = alias, rank, cost
+			}
+		}
+		if len(order) == 0 {
+			if r.choice.first != "" {
+				best = r.choice.first
+			} else {
+				// Try other independent equality inputs, never dependent or
+				// unrelated sources. Limit the number of materialised graphs.
+				for _, alias := range r.order {
+					if alias != best && len(r.arrivals[alias]) == 0 && len(peers[alias]) > 0 && len(r.choice.roots) < 7 {
+						r.choice.roots = append(r.choice.roots, alias)
+					}
+				}
 			}
 		}
 		if best == "" {

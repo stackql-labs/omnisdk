@@ -42,7 +42,7 @@ func (c *wireLog) took() string {
 // converge runs desired state under the collection "demo" and fails on any error a row reports.
 func converge(t *testing.T, registry, state, runID string, args omnisdk.Args, rs ...omnisdk.ManagedResource) {
 	t.Helper()
-	pl, err := omnisdk.Prepare(registry, omnisdk.DesiredState(rs), omnisdk.NewLedger("demo", state, runID), args)
+	pl, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState(rs), omnisdk.NewLedger("demo", state, runID), args)
 	if err != nil {
 		t.Fatalf("%s: prepare: %v", runID, err)
 	}
@@ -364,7 +364,7 @@ func TestExampleAzureContainerWithMetadata(t *testing.T) {
 
 	// Destroy deletes the container within its account — whose name it read from the account, and
 	// the ledger recorded where it came from — then the account.
-	pl, err := omnisdk.Prepare(corpus, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "d1"), args)
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "d1"), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestEmptyParameterIsRefusedByName(t *testing.T) {
 	requireCorpus(t)
 	r := omnisdk.NewResource("azure/storage/account", "azure", "storage.storage_accounts", []byte(`{"location":"eastus"}`),
 		map[string]string{"resource_group_name": "", "account_name": "omnidemo"}, nil, "", "", "name", "account_name", "")
-	_, err := omnisdk.Prepare(corpus, omnisdk.DesiredState([]omnisdk.ManagedResource{r}), omnisdk.NewLedger("demo", t.TempDir(), "r1"),
+	_, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState([]omnisdk.ManagedResource{r}), omnisdk.NewLedger("demo", t.TempDir(), "r1"),
 		omnisdk.Args{Params: map[string]string{"subscription_id": "sub"}})
 	if err == nil || !strings.Contains(err.Error(), `"resource_group_name" is empty`) {
 		t.Errorf("err = %v, want the empty parameter named", err)

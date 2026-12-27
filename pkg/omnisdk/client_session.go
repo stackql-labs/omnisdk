@@ -2,7 +2,6 @@ package omnisdk
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -20,15 +19,16 @@ import (
 )
 
 type ClientSession interface {
-	SetProvider(string, ProviderBinding) error
-	UnsetProvider(string) error
-	SetAuth(string, Auth) error
-	PatchAuth(string, map[string]any) error
-	UnsetAuth(string, ...string) error
-	Snapshot(context.Context, ...string) (Args, error)
+	SetProvider(ClientContext, string, ProviderBinding) error
+	UnsetProvider(ClientContext, string) error
+	SetAuth(ClientContext, string, Auth) error
+	PatchAuth(ClientContext, string, map[string]any) error
+	UnsetAuth(ClientContext, string, ...string) error
+	Snapshot(ClientContext, ...string) (Args, error)
 }
 
 type clientSession struct {
+	owner          string
 	mu             sync.Mutex
 	state          facade.SessionState
 	base           Args
@@ -82,7 +82,19 @@ func copyClientArgs(args Args) (Args, error) {
 	args.RBAC = slices.Clone(args.RBAC)
 	return args, nil
 }
-func NewClientSession(base Args, store secrets.Store) (ClientSession, error) {
+func (s *clientSession) checkOwner(call ClientContext) error {
+	if err := validateCall(call); err != nil {
+		return err
+	}
+	if s.owner != identityKey(call.Scope()) {
+		return facade.ErrAccessDenied
+	}
+	return nil
+}
+func NewClientSession(call ClientContext, base Args, store secrets.Store) (ClientSession, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
 	for _, tuning := range base.TuningByProvider {
 		if err := validateProxyPort(tuning.ProxyPort); err != nil {
 			return nil, err
@@ -94,16 +106,25 @@ func NewClientSession(base Args, store secrets.Store) (ClientSession, error) {
 	}
 	base.sharedPolicies = nil
 	base.awsRoleSources = awssts.NewCache()
-	s := &clientSession{state: sessionstate.New(), base: base, store: store, id: rand.Text(), secretVersions: map[string][32]byte{}}
+	s := &clientSession{owner: identityKey(call.Scope()), state: sessionstate.New(), base: base, store: store, id: rand.Text(), secretVersions: map[string][32]byte{}}
 	for alias, binding := range base.ProviderAliases {
-		if err := s.SetProvider(alias, binding); err != nil {
+		if err := s.setProvider(alias, binding); err != nil {
 			return nil, err
 		}
 	}
 	s.base.ProviderAliases = nil
 	return s, nil
 }
-func (s *clientSession) SetProvider(alias string, binding ProviderBinding) error {
+func (s *clientSession) SetProvider(call ClientContext, alias string, binding ProviderBinding) error {
+	if err := s.checkOwner(call); err != nil {
+		return err
+	}
+	if err := facade.CheckAccess(call, "provider/"+alias, "configure"); err != nil {
+		return err
+	}
+	return s.setProvider(alias, binding)
+}
+func (s *clientSession) setProvider(alias string, binding ProviderBinding) error {
 	if err := validBinding(alias, binding, false); err != nil {
 		return err
 	}
@@ -131,7 +152,14 @@ func (s *clientSession) SetProvider(alias string, binding ProviderBinding) error
 	s.policies = nil
 	return nil
 }
-func (s *clientSession) UnsetProvider(alias string) error {
+func (s *clientSession) UnsetProvider(call ClientContext, alias string) error {
+	if err := s.checkOwner(call); err != nil {
+		return err
+	}
+	if err := facade.CheckAccess(call, "provider/"+alias, "configure"); err != nil {
+		return err
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.state.Snapshot(alias)[alias]; !ok {
@@ -166,7 +194,14 @@ func (s *clientSession) changeAuth(alias string, change func(*ProviderBinding) e
 	s.base.awsRoleSources = awssts.NewCache()
 	return nil
 }
-func (s *clientSession) SetAuth(alias string, auth Auth) error {
+func (s *clientSession) SetAuth(call ClientContext, alias string, auth Auth) error {
+	if err := s.checkOwner(call); err != nil {
+		return err
+	}
+	if err := facade.CheckAccess(call, "provider/"+alias, "configure"); err != nil {
+		return err
+	}
+
 	return s.changeAuth(alias, func(b *ProviderBinding) error { b.Auth = &auth; b.AuthSecret = ""; return nil })
 }
 func authField(name string) bool {
@@ -223,10 +258,24 @@ func patchAuth(b *ProviderBinding, fields map[string]any, remove bool) error {
 	b.Auth = &auth
 	return nil
 }
-func (s *clientSession) PatchAuth(alias string, fields map[string]any) error {
+func (s *clientSession) PatchAuth(call ClientContext, alias string, fields map[string]any) error {
+	if err := s.checkOwner(call); err != nil {
+		return err
+	}
+	if err := facade.CheckAccess(call, "provider/"+alias, "configure"); err != nil {
+		return err
+	}
+
 	return s.changeAuth(alias, func(b *ProviderBinding) error { return patchAuth(b, fields, false) })
 }
-func (s *clientSession) UnsetAuth(alias string, fields ...string) error {
+func (s *clientSession) UnsetAuth(call ClientContext, alias string, fields ...string) error {
+	if err := s.checkOwner(call); err != nil {
+		return err
+	}
+	if err := facade.CheckAccess(call, "provider/"+alias, "configure"); err != nil {
+		return err
+	}
+
 	return s.changeAuth(alias, func(b *ProviderBinding) error {
 		if len(fields) == 0 {
 			b.Auth = nil
@@ -240,7 +289,10 @@ func (s *clientSession) UnsetAuth(alias string, fields ...string) error {
 		return patchAuth(b, remove, true)
 	})
 }
-func (s *clientSession) Snapshot(ctx context.Context, aliases ...string) (Args, error) {
+func (s *clientSession) Snapshot(ctx ClientContext, aliases ...string) (Args, error) {
+	if err := s.checkOwner(ctx); err != nil {
+		return Args{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return Args{}, err
 	}
@@ -283,6 +335,16 @@ func (s *clientSession) Snapshot(ctx context.Context, aliases ...string) (Args, 
 	configurationRevision := s.revision
 	args.bindingVersion = s.id + "/" + fmt.Sprint(configurationRevision) + "/" + fmt.Sprint(s.secretRevision)
 	s.mu.Unlock()
+	for alias, binding := range args.ProviderAliases {
+		if err := facade.CheckAccess(ctx, "provider/"+alias, "use"); err != nil {
+			return Args{}, err
+		}
+		if binding.AuthSecret != "" {
+			if err := facade.CheckAccess(ctx, "secret/"+binding.AuthSecret, "read"); err != nil {
+				return Args{}, err
+			}
+		}
+	}
 	versions := map[string][32]byte{}
 	resolvedSecrets := map[string]Auth{}
 	for alias, binding := range args.ProviderAliases {

@@ -47,11 +47,11 @@ func crawlGraph(t *testing.T) omnisdk.Graph {
 
 func crawlIDs(t *testing.T, g omnisdk.Graph, srv *httptest.Server) []string {
 	t.Helper()
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestCycleWithoutAWellFoundedTerminationIsRefused(t *testing.T) {
 		cases[name] = g
 	}
 	for name, g := range cases {
-		_, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
+		_, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
 		if err == nil || !strings.Contains(err.Error(), "cycle through") {
 			t.Errorf("%s: err = %v, want the cycle refused", name, err)
 		}
@@ -134,14 +134,14 @@ func TestUnionAll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: omnisdk.Tuning{Limit: limit}})
+		pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL, Tuning: omnisdk.Tuning{Limit: limit}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return pl
 	}
 	run := func(pl omnisdk.Plan) []string {
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,11 +187,11 @@ func TestLeftJoinByOnAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

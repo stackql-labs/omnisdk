@@ -177,7 +177,7 @@ func newDesiredPlan(registry, name, state, runID string, resources []ManagedReso
 	}
 	probe := args
 	probe.managed = &managedRun{name: name, nodes: nodes}
-	if _, err := NewGraphQuery(registry, g, probe); err != nil {
+	if _, err := compileNewGraphQuery(registry, g, probe); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -274,7 +274,12 @@ func takesBody(cat aot.Catalog, addr, verb string) bool {
 	return err == nil && len(ops) > 0 && ops[0].Request().BodyMediaType() != ""
 }
 
-func (p *desiredPlan) Open(ctx context.Context) (Rows, error) {
+func (p *desiredPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	var accessErr error
 	ctx, accessErr = p.authorize(ctx)
 	if accessErr != nil {
@@ -345,11 +350,11 @@ func (p *desiredPlan) Open(ctx context.Context) (Rows, error) {
 		}
 	}
 	a.managed = run
-	pl, err := NewGraphQuery(p.registry, g, a)
+	pl, err := compileNewGraphQuery(p.registry, g, a)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(clientOf(ctx))
 	if err != nil {
 		return nil, err
 	}

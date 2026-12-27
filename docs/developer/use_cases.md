@@ -1,5 +1,6 @@
-
 # Use cases
+
+The Go examples use a [client context](access_management.md#library-use) named `call`.
 
 
 Secrets and build setup are as in [the developer guide](/docs/developer/developer_guide.md). Some of it is repeated here for ease of copy and paste, but not all; refer to the developer guide for the full build and auth setup.
@@ -303,10 +304,10 @@ res := []omnisdk.ManagedResource{
     ),
 }
 
-pl, err := omnisdk.Prepare(registry, omnisdk.DesiredState(res), omnisdk.NewLedger("scratch", state, runID), omnisdk.Args{
+pl, err := omnisdk.Prepare(call, registry, omnisdk.DesiredState(res), omnisdk.NewLedger("scratch", state, runID), omnisdk.Args{
     Params: map[string]string{"region": "us-east-1"},
 })
-rows, err := pl.Open(ctx)          // same Plan/Rows a query returns
+rows, err := pl.Open(call)          // same Plan/Rows a query returns
 for rows.Next() { rows.Row() }     // {"key":…, "identity":…, "status":…}
 ```
 
@@ -320,7 +321,7 @@ provisioning run signs, or exchanges a token, by the same code path a read does,
 can already query a provider can already provision against it.
 
 ```go
-omnisdk.Prepare(registry, omnisdk.DesiredState(res), omnisdk.NewLedger(name, state, runID), omnisdk.Args{
+omnisdk.Prepare(call, registry, omnisdk.DesiredState(res), omnisdk.NewLedger(name, state, runID), omnisdk.Args{
     // Auth is per provider and optional: a provider absent here falls back to the canonical AWS_*,
     // AZURE_* and GOOGLE_* variables. One provider's credential never reaches another.
     AuthByProvider: map[string]*omnisdk.Auth{"aws": {AccessKeyID: "...", SecretAccessKey: "..."}},
@@ -375,7 +376,7 @@ g, err := omnisdk.NewGraph(
     []omnisdk.Wiring{omnisdk.NewWiring("sub",
         []omnisdk.Inbound{omnisdk.NewInbound("net", "targetLink", "network")}, "", "")},
 )
-pl, err := omnisdk.Prepare(view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), args)
+pl, err := omnisdk.Prepare(call, view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), args)
 ```
 
 The network is created, its operation is polled until `DONE`, and only then is the subnetwork
@@ -393,7 +394,7 @@ vpc := omnisdk.NewResource("aws/ec2/vpc", "aws", "ec2.vpcs",
     []byte(`{"CidrBlock":"10.42.0.0/16","InstanceTenancy":"default"}`),
     map[string]string{"TagSpecification.1.ResourceType": "vpc", "TagSpecification.1.Tag.1.Key": "omnisdk:key"},
     nil, "", "", "line_items.VpcId", "VpcId", "TagSpecification.1.Tag.1.Value")
-pl, err := omnisdk.Prepare(registry, omnisdk.DesiredState([]omnisdk.ManagedResource{vpc}),
+pl, err := omnisdk.Prepare(call, registry, omnisdk.DesiredState([]omnisdk.ManagedResource{vpc}),
     omnisdk.NewLedger("demo", state, runID), args)
 ```
 

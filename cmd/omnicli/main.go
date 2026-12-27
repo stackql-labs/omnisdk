@@ -40,23 +40,34 @@ func main() {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	factory := omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true})
+	var call omnisdk.ClientContext
+	defer func() {
+		if call != nil {
+			_ = call.Close()
+		}
+	}()
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		ctx, err := accessContext(cmd.Context(), accessPath, callerTokenEnv)
+		binding, err := accessBinding(cmd.Context(), accessPath, callerTokenEnv)
 		if err != nil {
 			return err
 		}
-		if accessPath != "" {
+		call, err = factory.NewCall(cmd.Context(), binding)
+		if err != nil {
+			return err
+		}
+		if binding.Caller != nil {
 			if showCredentials {
-				if err := authorization.Check(ctx, "credentials", "reveal"); err != nil {
+				if err := authorization.Check(call, "credentials", "reveal"); err != nil {
 					return err
 				}
 			}
-			if err := authorization.Check(ctx, "command/omnicli/"+cmd.Name(), "execute"); err != nil {
+			if err := authorization.Check(call, "command/omnicli/"+cmd.Name(), "execute"); err != nil {
 				return err
 			}
 		}
-		root.SetContext(ctx)
-		cmd.SetContext(ctx)
+		root.SetContext(call)
+		cmd.SetContext(call)
 		return nil
 	}
 	pf := root.PersistentFlags()
@@ -79,7 +90,7 @@ func main() {
 	// streamRows opens a planned query and encodes each row as JSONL. Shared by the single-method and
 	// merged paths — the facade owns the run policies, ret/abort/limit, and the concurrency-safe log.
 	streamRows := func(pl omnisdk.Plan, w io.Writer) error {
-		rows, err := pl.Open(root.Context())
+		rows, err := pl.Open(call)
 		if err != nil {
 			return err
 		}
@@ -92,7 +103,7 @@ func main() {
 		return rows.Err()
 	}
 	streamIACRows := func(pl omnisdk.Plan, w io.Writer) error {
-		rows, err := pl.Open(root.Context())
+		rows, err := pl.Open(call)
 		if err != nil {
 			return err
 		}
@@ -144,7 +155,7 @@ func main() {
 	root.AddCommand(&cobra.Command{
 		Use: "whoami", Short: "Show the authenticated caller's directory principal", Args: cobra.NoArgs,
 		RunE: withSinks(func(cmd *cobra.Command, w, _ io.Writer) error {
-			caller, err := currentCaller(cmd.Context())
+			caller, err := currentCaller(call)
 			if err != nil {
 				return err
 			}
@@ -153,7 +164,7 @@ func main() {
 	}, &cobra.Command{
 		Use: "groups", Short: "Show the authenticated caller's directory groups", Args: cobra.NoArgs,
 		RunE: withSinks(func(cmd *cobra.Command, w, _ io.Writer) error {
-			caller, err := currentCaller(cmd.Context())
+			caller, err := currentCaller(call)
 			if err != nil {
 				return err
 			}
@@ -176,7 +187,7 @@ func main() {
 			if strings.TrimSpace(pos[2]) == "null" {
 				return fmt.Errorf("changed attributes must be a JSON string array")
 			}
-			candidates, err := omnisdk.UpdateCandidates(cmd.Context(), pos[0], map[string][]string{pos[1]: changed}, omnisdk.Args{})
+			candidates, err := omnisdk.UpdateCandidates(call, pos[0], map[string][]string{pos[1]: changed}, omnisdk.Args{})
 			if err != nil {
 				return err
 			}
@@ -207,10 +218,10 @@ func main() {
 	}
 	// runFacade plans ONE method; runMerged fans several into one cursor (the multi-cloud audit).
 	runFacade := func(path string, mkArgs func(*cobra.Command) (omnisdk.Args, error)) func(*cobra.Command, []string) error {
-		return withArgs(mkArgs, func(a omnisdk.Args) (omnisdk.Plan, error) { return omnisdk.New(path, a) })
+		return withArgs(mkArgs, func(a omnisdk.Args) (omnisdk.Plan, error) { return omnisdk.New(call, path, a) })
 	}
 	runMerged := func(paths []string, mkArgs func(*cobra.Command) (omnisdk.Args, error)) func(*cobra.Command, []string) error {
-		return withArgs(mkArgs, func(a omnisdk.Args) (omnisdk.Plan, error) { return omnisdk.NewMerged(paths, a) })
+		return withArgs(mkArgs, func(a omnisdk.Args) (omnisdk.Plan, error) { return omnisdk.NewMerged(call, paths, a) })
 	}
 	regionArgs := func(_ *cobra.Command) (omnisdk.Args, error) {
 		return omnisdk.Args{Params: map[string]string{"region": awsRegion}}, nil
@@ -362,7 +373,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				desired := omnisdk.DesiredState(resources)
 				wal := omnisdk.NewLedger(spec.Name, spec.State, runIDOr(spec.RunID))
 				if preview {
-					set, err := omnisdk.Preview(cmd.Context(), registry, desired, wal, a)
+					set, err := omnisdk.Preview(call, registry, desired, wal, a)
 					if err != nil {
 						return err
 					}
@@ -370,9 +381,9 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				}
 				var pl omnisdk.Plan
 				if applySaved {
-					pl, err = omnisdk.ApplyChangeSet(registry, changeSet, wal, a)
+					pl, err = omnisdk.ApplyChangeSet(call, registry, changeSet, wal, a)
 				} else {
-					pl, err = omnisdk.Prepare(registry, desired, wal, a)
+					pl, err = omnisdk.Prepare(call, registry, desired, wal, a)
 				}
 				if err != nil {
 					return err
@@ -420,7 +431,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 			a := omnisdk.Args{Params: map[string]string{"region": inputs["region"]}}
 			a.Endpoint, a.Log, a.Tuning = endpoint, logw, t.facade()
 			a.InsecureSkipTLSVerify = insecureTLS
-			pl, err := omnisdk.Prepare(mustFlag(cmd, "registry"), omnisdk.DesiredState(resources),
+			pl, err := omnisdk.Prepare(call, mustFlag(cmd, "registry"), omnisdk.DesiredState(resources),
 				omnisdk.NewLedger(mustFlag(cmd, "name"), mustFlag(cmd, "state"), runIDOr(mustFlag(cmd, "run-id"))), a)
 			if err != nil {
 				return err
@@ -463,7 +474,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 			if cmd.Flags().Changed("key") && len(keys) == 0 {
 				return fmt.Errorf("--key requires a nonempty resource key")
 			}
-			pl, err := omnisdk.Prepare(mustFlag(cmd, "registry"), omnisdk.Destroy(keys...),
+			pl, err := omnisdk.Prepare(call, mustFlag(cmd, "registry"), omnisdk.Destroy(keys...),
 				omnisdk.NewLedger(mustFlag(cmd, "name"), mustFlag(cmd, "state"), runIDOr(mustFlag(cmd, "run-id"))), a)
 			if err != nil {
 				return err
@@ -482,7 +493,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 	}
 	root.AddCommand(iacDestroy)
 	root.AddCommand(iacRecoverCommand(withSinks(func(cmd *cobra.Command, w, logw io.Writer) error {
-		plan, err := omnisdk.Prepare("", omnisdk.Recover(mustFlag(cmd, "key"), mustFlag(cmd, "outcome"), mustFlag(cmd, "identity"), mustFlag(cmd, "version")), omnisdk.NewLedger(mustFlag(cmd, "name"), mustFlag(cmd, "state"), runIDOr(mustFlag(cmd, "run-id"))), omnisdk.Args{})
+		plan, err := omnisdk.Prepare(call, "", omnisdk.Recover(mustFlag(cmd, "key"), mustFlag(cmd, "outcome"), mustFlag(cmd, "identity"), mustFlag(cmd, "version")), omnisdk.NewLedger(mustFlag(cmd, "name"), mustFlag(cmd, "state"), runIDOr(mustFlag(cmd, "run-id"))), omnisdk.Args{})
 		if err != nil {
 			return err
 		}
@@ -592,7 +603,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				Log:      logw,
 				Tuning:   t.facade(),
 			}
-			pl, err := omnisdk.NewFromDoc(doc, pos[0], pos[2], a)
+			pl, err := omnisdk.NewFromDoc(call, doc, pos[0], pos[2], a)
 			if err != nil {
 				return err
 			}
@@ -613,7 +624,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 			quiet, _ := cmd.Flags().GetBool("quiet")
 			switch len(args) {
 			case 4:
-				ms, err := omnisdk.DocMethods(args[0], args[1], args[2], args[3])
+				ms, err := omnisdk.DocMethods(call, args[0], args[1], args[2], args[3])
 				if err != nil {
 					return err
 				}
@@ -625,7 +636,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				}
 				return printJSON(ms)
 			case 3:
-				rs, err := omnisdk.DocResources(args[0], args[1], args[2])
+				rs, err := omnisdk.DocResources(call, args[0], args[1], args[2])
 				if err != nil {
 					return err
 				}
@@ -637,7 +648,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				}
 				return printJSON(rs)
 			case 2:
-				services, addresses, err := omnisdk.DocCatalog(args[0], args[1])
+				services, addresses, err := omnisdk.DocCatalog(call, args[0], args[1])
 				if err != nil {
 					return err
 				}
@@ -653,7 +664,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				})
 			default:
 				// A registry root has no single catalogue to list, so listing it lists the providers.
-				if provs, err := omnisdk.DocProviders(args[0]); err == nil {
+				if provs, err := omnisdk.DocProviders(call, args[0]); err == nil {
 					if quiet {
 						for p := range provs {
 							fmt.Println(p)
@@ -662,7 +673,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 					}
 					return printJSON(provs)
 				}
-				services, addresses, err := omnisdk.DocCatalog(args[0])
+				services, addresses, err := omnisdk.DocCatalog(call, args[0])
 				if err != nil {
 					return err
 				}
@@ -928,7 +939,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 				return nil, err
 			}
 		}
-		return omnisdk.NewGraphQuery(registry, g, a)
+		return omnisdk.NewGraphQuery(call, registry, g, a)
 	}
 	docGraph := &cobra.Command{
 		Use:   "doc-graph <dir> <graph-json>",
@@ -1015,7 +1026,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 			if (a.Tuning == omnisdk.Tuning{}) {
 				a.Tuning = t.facade()
 			}
-			pl, err := omnisdk.NewSelectFromCatalog(pos[0], pos[1], a)
+			pl, err := omnisdk.NewSelectFromCatalog(call, pos[0], pos[1], a)
 			if err != nil {
 				return err
 			}
@@ -1029,13 +1040,13 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 		Short: "List resources (--filter regex) or show one resource's metadata (dot-path, e.g. google.storage.buckets)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
-				r, ok := omnisdk.GetResource(args[0])
+				r, ok := omnisdk.GetResource(call, args[0])
 				if !ok {
 					return fmt.Errorf("no resource %q", args[0])
 				}
 				return printJSON(r)
 			}
-			rs, err := omnisdk.Resources(mustFlag(cmd, "filter"))
+			rs, err := omnisdk.Resources(call, mustFlag(cmd, "filter"))
 			if err != nil {
 				return err
 			}
@@ -1056,7 +1067,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 		Short: "List a resource's methods and signatures (e.g. methods google.storage.buckets)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ms, err := omnisdk.Methods(args[0])
+			ms, err := omnisdk.Methods(call, args[0])
 			if err != nil {
 				return err
 			}
@@ -1076,7 +1087,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 		Short: "Show one method's signature (input params + output schema)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			m, ok := omnisdk.GetMethod(args[0])
+			m, ok := omnisdk.GetMethod(call, args[0])
 			if !ok {
 				return fmt.Errorf("no method %q", args[0])
 			}
@@ -1110,7 +1121,7 @@ its ledger lives, over whatever the spec says; a file holding only resources nee
 			if (a.Tuning == omnisdk.Tuning{}) {
 				a.Tuning = t.facade()
 			}
-			pl, err := omnisdk.New(pos[0], a)
+			pl, err := omnisdk.New(call, pos[0], a)
 			if err != nil {
 				return err
 			}

@@ -15,7 +15,7 @@ func TestSleepExchange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := planned.Open(context.Background())
+		rows, err := planned.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestSleepExchangeCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := planned.Open(ctx)
+		rows, err := planned.Open(testClient(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}

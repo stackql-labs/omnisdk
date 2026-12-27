@@ -159,11 +159,11 @@ func checkJoinWorkingSet(t *testing.T, c joinMemoryCase) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"d": src, "r": right})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"d": src, "r": right})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery("unused", resolved.Graph(), omnisdk.Args{
+	p, err := omnisdk.NewGraphQuery(testClient(nil), "unused", resolved.Graph(), omnisdk.Args{
 		Relations: map[string]omnisdk.Relation{src.Address(): src, right.Address(): right},
 		Tuning:    omnisdk.Tuning{Parallelism: 2, RowsAhead: 4, PagesAhead: 1},
 	})
@@ -187,7 +187,7 @@ func checkJoinWorkingSet(t *testing.T, c joinMemoryCase) {
 	base := heap()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

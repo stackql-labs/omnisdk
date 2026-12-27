@@ -1,7 +1,6 @@
 package omnisdk
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -30,7 +29,11 @@ func (c updateCandidate) TargetMethod() string { return c.Exchange().Name() }
 
 // UpdateCandidates evaluates each resource's complete changed-attribute set independently.
 // Addresses are explicit published resource addresses. It performs no provider calls or mutations.
-func UpdateCandidates(ctx context.Context, registry string, changes map[string][]string, args Args) ([]UpdateCandidate, error) {
+func UpdateCandidates(ctx ClientContext, registry string, changes map[string][]string, args Args) ([]UpdateCandidate, error) {
+	args, err := configureCall(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	var all []aot.UpdateRoute
 	for _, address := range slices.Sorted(maps.Keys(changes)) {
 		if err := ctx.Err(); err != nil {

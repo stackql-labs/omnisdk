@@ -35,13 +35,13 @@ func BenchmarkOrdinarySDKPlan(b *testing.B) {
 				b.Fatal(err)
 			}
 			args := omnisdk.Args{Endpoint: "http://127.0.0.1:1"}
-			if _, err := omnisdk.NewGraphQuery(registry, graph, args); err != nil {
+			if _, err := omnisdk.NewGraphQuery(testClient(nil), registry, graph, args); err != nil {
 				b.Fatal(err)
 			}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for index := 0; index < b.N; index++ {
-				p, err := omnisdk.NewGraphQuery(registry, graph, args)
+				p, err := omnisdk.NewGraphQuery(testClient(nil), registry, graph, args)
 				if err != nil {
 					b.Fatal(err)
 				}

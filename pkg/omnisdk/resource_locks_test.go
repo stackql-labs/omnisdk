@@ -3,7 +3,10 @@ package omnisdk
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -122,5 +125,47 @@ func TestLeaseRenewalAndLossCancelsRun(t *testing.T) {
 	case <-h.ctx.Done():
 	case <-time.After(time.Second):
 		t.Fatal("lost lease did not cancel run")
+	}
+}
+
+func TestSharedLatchAcrossProcesses(t *testing.T) {
+	root := os.Getenv("OMNI_TEST_LATCH_ROOT")
+	child := root != ""
+	if !child {
+		root = t.TempDir()
+	}
+	f := NewClientContextFactory(ClientOptions{TrustedLocal: true, LatchRoot: filepath.Join(root, "locks")})
+	b, err := LocalBinding()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.NewCall(t.Context(), b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, err := executionCall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := hold(ctx, t.TempDir(), "demo", "writer", lease.Of("demo/key"))
+	if child {
+		if err == nil {
+			h.release()
+			t.Fatal("conflicting writer entered")
+		}
+		if !strings.Contains(err.Error(), "busy") {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.release()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSharedLatchAcrossProcesses$")
+	cmd.Env = append(os.Environ(), "OMNI_TEST_LATCH_ROOT="+root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
 	}
 }

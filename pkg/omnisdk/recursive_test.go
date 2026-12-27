@@ -25,7 +25,7 @@ import (
 
 type recursiveTestPlan func(context.Context) (omnisdk.Rows, error)
 
-func (p recursiveTestPlan) Open(ctx context.Context) (omnisdk.Rows, error) { return p(ctx) }
+func (p recursiveTestPlan) Open(ctx omnisdk.ClientContext) (omnisdk.Rows, error) { return p(ctx) }
 
 func recursiveValues(ids ...string) omnisdk.Plan {
 	return recursiveTestPlan(func(context.Context) (omnisdk.Rows, error) {
@@ -72,7 +72,7 @@ func TestRecursiveBagLimits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := p.Open(t.Context())
+		rows, err := p.Open(testClient(t.Context()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestRecursiveParallelFrontierCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestRecursiveQueryMainEffectBarrier(t *testing.T) {
 			}, func(relation omnisdk.Relation) (omnisdk.Plan, error) {
 				return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
 					close(mainStarted)
-					return relation.Open(ctx, nil)
+					return relation.Open(omnisdk.ClientFromContext(ctx), nil)
 				}), nil
 			})
 			if err != nil {
@@ -161,7 +161,7 @@ func TestRecursiveQueryMainEffectBarrier(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() {
-				rows, err := plan.Open(ctx)
+				rows, err := plan.Open(testClient(ctx))
 				if err == nil {
 					if !rows.Next() || rows.Row()["id"] != "seed" || rows.Next() {
 						err = errors.New("main received wrong relation rows")
@@ -215,7 +215,7 @@ func TestRecursiveFailurePreventsMaterializedMainOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := plan.Open(t.Context()); !errors.Is(err, failure) {
+	if _, err := plan.Open(testClient(t.Context())); !errors.Is(err, failure) {
 		t.Fatalf("got %v, want %v", err, failure)
 	}
 }
@@ -227,12 +227,12 @@ func requestingValues(sent *atomic.Int32, ids ...string) omnisdk.Plan {
 			return nil, err
 		}
 		sent.Add(1)
-		return recursiveValues(ids...).Open(ctx)
+		return recursiveValues(ids...).Open(testClient(ctx))
 	})
 }
 
 func recursiveIDs(ctx context.Context, p omnisdk.Plan) ([]string, error) {
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,7 @@ func TestRecursiveRequestLimitCountsRetriesAndPagesNotTheMainQuery(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				p, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+				p, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 					Endpoint: srv.URL, Tuning: omnisdk.Tuning{Timeout: 5 * time.Second, RetryTries: 2},
 				})
 				if err != nil {
@@ -304,7 +304,7 @@ func TestRecursiveRequestLimitCountsRetriesAndPagesNotTheMainQuery(t *testing.T)
 					if _, err := recursiveIDs(ctx, mainPages); err != nil {
 						return nil, err
 					}
-					return relation.Open(ctx, nil)
+					return relation.Open(omnisdk.ClientFromContext(ctx), nil)
 				}), nil
 			})
 			if err != nil {
@@ -347,7 +347,7 @@ func TestRecursiveRequestLimitIsSharedByParallelSteps(t *testing.T) {
 				defer active.Add(-1)
 				select {
 				case <-release:
-					return recursiveValues().Open(ctx)
+					return recursiveValues().Open(testClient(ctx))
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -542,14 +542,14 @@ func TestRecursiveQueryWorkingSetHeap(t *testing.T) {
 			plan, err := source.WithQuery(omnisdk.RecursiveQueryOptions{Address: "test.cte", Materialize: materialize},
 				func(relation omnisdk.Relation) (omnisdk.Plan, error) {
 					return recursiveTestPlan(func(ctx context.Context) (omnisdk.Rows, error) {
-						return relation.Open(ctx, nil)
+						return relation.Open(omnisdk.ClientFromContext(ctx), nil)
 					}), nil
 				})
 			if err != nil {
 				t.Fatal(err)
 			}
 			baseline := heap()
-			rows, err := plan.Open(t.Context())
+			rows, err := plan.Open(testClient(t.Context()))
 			if err != nil {
 				t.Fatal(err)
 			}

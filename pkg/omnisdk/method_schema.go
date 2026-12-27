@@ -137,7 +137,13 @@ type FieldDescription struct {
 
 // DescribeMethodFields returns a bounded method contract without provider calls.
 // Unknown types remain unspecified; they are never invented as string.
-func DescribeMethodFields(dir, address, method string, options MethodSchemaOptions) ([]FieldDescription, error) {
+func DescribeMethodFields(call ClientContext, dir, address, method string, options MethodSchemaOptions) ([]FieldDescription, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDescribeMethodFields(dir, address, method, options)
+}
+func lookupDescribeMethodFields(dir, address, method string, options MethodSchemaOptions) ([]FieldDescription, error) {
 	if options.Depth == 0 {
 		options.Depth = 1
 	}
@@ -149,7 +155,7 @@ func DescribeMethodFields(dir, address, method string, options MethodSchemaOptio
 	default:
 		return nil, fmt.Errorf("unknown param_type %q", options.ParamType)
 	}
-	signature, err := DescribeMethod(dir, address, method)
+	signature, err := lookupDescribeMethod(dir, address, method)
 	if err != nil {
 		return nil, err
 	}

@@ -117,3 +117,11 @@ func AccessPrincipal(ctx context.Context) Principal {
 	}
 	return nil
 }
+
+// CallerManager authenticates supplied evidence and resolves a fresh session per request.
+type CallerManager interface {
+	Mode() string
+	Issuer() string
+	TLSConfig() *tls.Config
+	Establish(context.Context, AuthenticationEvidence, bool) (AccessSession, context.Context, context.CancelFunc, error)
+}

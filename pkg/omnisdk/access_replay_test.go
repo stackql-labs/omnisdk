@@ -27,7 +27,7 @@ func TestReplayCannotReuseAnotherCallersAuthorization(t *testing.T) {
 	source = plan.WithAccess(source, false, facade.Permission{Resource: "relation/local.inventory", Action: "read"})
 	replay := replayed{ExchangeSpec: source}
 	ctx := withReplay(facade.WithAccessController(context.Background(), replayAccessController(true)))
-	first := plan.Make(replay, nil).Open(ctx)
+	first := plan.Make(replay, nil).Open(testClient(ctx))
 	for first.Next(ctx) {
 	}
 	if err := first.Err(); err != nil {
@@ -38,7 +38,7 @@ func TestReplayCannotReuseAnotherCallersAuthorization(t *testing.T) {
 		t.Fatal(calls)
 	}
 	other := facade.WithAccessController(ctx, replayAccessController(false))
-	second := plan.Make(replay, nil).Open(other)
+	second := plan.Make(replay, nil).Open(testClient(other))
 	defer second.Close()
 	if second.Next(other) || !errors.Is(second.Err(), facade.ErrAccessDenied) || calls != 1 {
 		t.Fatal("cached data escaped policy", second.Err(), calls)

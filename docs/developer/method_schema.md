@@ -1,5 +1,7 @@
 # Method schema discovery
 
+The Go examples use a [client context](access_management.md#library-use) named `call`.
+
 `DescribeMethod` retains its existing `MethodSignature` interface. Document-backed signatures
 also implement `SchemaMethodSignature`, exposing read-only `BodySchema()` and `RowSchema()`.
 `FieldSchema` exposes logical/wire names, declared type/format, required status, descriptions,
@@ -9,7 +11,7 @@ references; returned slices are independent copies. No parsed YAML document is r
 For bounded host/MCP presentation, use:
 
 ```go
-fields, err := omnisdk.DescribeMethodFields(registry,
+fields, err := omnisdk.DescribeMethodFields(call, registry,
     "stackql_unstable_google.compute.instances", "insert",
     omnisdk.MethodSchemaOptions{
         Path: "data__networkInterfaces.accessConfigs",

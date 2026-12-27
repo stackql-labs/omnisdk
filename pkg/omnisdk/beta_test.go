@@ -99,11 +99,11 @@ func networkThenSubnet(t *testing.T, view string, srv *httptest.Server) ([]omnis
 	if err != nil {
 		t.Fatalf("graph: %v", err)
 	}
-	pl, err := omnisdk.Prepare(view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func TestBetaMalformedIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := omnisdk.Prepare(view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), omnisdk.Args{Endpoint: "http://127.0.0.1:1"}); err == nil ||
+		if _, err := omnisdk.Prepare(testClient(nil), view, omnisdk.GraphStatement(g), omnisdk.NoWAL(), omnisdk.Args{Endpoint: "http://127.0.0.1:1"}); err == nil ||
 			!strings.Contains(err.Error(), "x-stackQL-beta") {
 			t.Errorf("%s: err = %v, want a refusal naming x-stackQL-beta", name, err)
 		}

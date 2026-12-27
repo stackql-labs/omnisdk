@@ -146,13 +146,13 @@ func TestStarlarkAdmissionMockDatabase(t *testing.T) {
 	}))
 	defer srv.Close()
 	graph := admissionGraph(t, `{"id": inbox["id"]}`)
-	pl, err := omnisdk.NewGraphQuery(registry, graph, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), registry, graph, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestStarlarkAdmissionMockDatabase(t *testing.T) {
 	}
 }
 func TestStarlarkRejectedBeforeCreate(t *testing.T) {
-	if _, err := omnisdk.NewGraphQuery(admissionRegistry(t), admissionGraph(t, `"x" * 1000000000000`), omnisdk.Args{}); err == nil {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), admissionRegistry(t), admissionGraph(t, `"x" * 1000000000000`), omnisdk.Args{}); err == nil {
 		t.Fatal("unbounded transform accepted during planning")
 	}
 }

@@ -1,7 +1,6 @@
 package omnisdk
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ type AWSIdentityCenter struct {
 
 // AWSDeviceLogin holds a single pending Identity Center login.
 type AWSDeviceLogin struct {
+	owner   string
 	pending *auth.AWSDeviceLogin
 }
 
@@ -32,7 +32,15 @@ type AWSSSOSession struct {
 }
 
 // Complete waits for the user to approve the device authorization.
-func (l *AWSDeviceLogin) Complete(ctx context.Context) (*AWSSSOSession, error) {
+func (l *AWSDeviceLogin) Complete(call ClientContext) (*AWSSSOSession, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, entryErr
+	}
+	if l.owner != "" && l.owner != identityKey(call.Scope()) {
+		return nil, facade.ErrAccessDenied
+	}
+
 	if l.pending == nil {
 		return nil, errors.New("AWS Identity Center device login has not been started")
 	}
@@ -55,7 +63,12 @@ var ErrAWSSignInRequired = auth.ErrAWSSignInRequired
 
 // BeginAWSDeviceLogin starts a login for the selected shared-config profile.
 // The caller displays the prompt and calls Complete to obtain its in-memory session.
-func (a Auth) BeginAWSDeviceLogin(ctx context.Context) (*AWSDeviceLogin, DevicePrompt, error) {
+func (a Auth) BeginAWSDeviceLogin(call ClientContext) (*AWSDeviceLogin, DevicePrompt, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, DevicePrompt{}, entryErr
+	}
+
 	p, err := auth.AWSLoginProfile(ctx, orStr(a.Profile, os.Getenv("AWS_PROFILE")))
 	if err != nil {
 		return nil, DevicePrompt{}, err
@@ -64,7 +77,7 @@ func (a Auth) BeginAWSDeviceLogin(ctx context.Context) (*AWSDeviceLogin, DeviceP
 	if err != nil {
 		return nil, DevicePrompt{}, err
 	}
-	return &AWSDeviceLogin{pending: pending}, prompt, nil
+	return &AWSDeviceLogin{owner: identityKey(call.Scope()), pending: pending}, prompt, nil
 }
 
 func (a Auth) ssoEndpoints() auth.AWSSSOEndpoints {
@@ -75,7 +88,12 @@ func (a Auth) ssoEndpoints() auth.AWSSSOEndpoints {
 }
 
 // RevokeAWSSSO removes the saved login for the selected Identity Center session.
-func (a Auth) RevokeAWSSSO(ctx context.Context) error {
+func (a Auth) RevokeAWSSSO(call ClientContext) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	p, err := auth.AWSLoginProfile(ctx, orStr(a.Profile, os.Getenv("AWS_PROFILE")))
 	if err != nil {
 		return err

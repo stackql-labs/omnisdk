@@ -18,7 +18,7 @@ import (
 // ownership to Omni. Implementations must support concurrent independent opens.
 type Relation interface {
 	Table
-	Open(context.Context, map[string]any) (Rows, error)
+	Open(ClientContext, map[string]any) (Rows, error)
 }
 
 // NewRelation declares one read signature without performing IO. The opener
@@ -59,7 +59,11 @@ func relationPermission(address string) facade.Permission {
 
 func (r *readRelation) Address() string            { return r.address }
 func (r *readRelation) Methods() []MethodSignature { return []MethodSignature{relationSignature{r}} }
-func (r *readRelation) Open(ctx context.Context, inputs map[string]any) (Rows, error) {
+func (r *readRelation) Open(call ClientContext, inputs map[string]any) (Rows, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, entryErr
+	}
 	ctx, err := facade.Authorize(ctx, relationPermission(r.address))
 	if err != nil {
 		return nil, err
@@ -138,7 +142,7 @@ func (o relationOperator) Open(ctx context.Context) facade.Records {
 	if err := ctx.Err(); err != nil {
 		return &relationRecords{err: err}
 	}
-	rows, err := o.relation.Open(ctx, maps.Clone(o.inputs))
+	rows, err := o.relation.Open(clientOf(ctx), maps.Clone(o.inputs))
 	if err == nil && rows == nil {
 		err = fmt.Errorf("omnisdk: relation %s returned a nil cursor", o.relation.Address())
 	}

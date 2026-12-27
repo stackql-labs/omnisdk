@@ -1,7 +1,6 @@
 package omnisdk
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +16,18 @@ import (
 // It never calls a provider. The observed ledger version is required to reject stale decisions.
 // absent permits another create only when there is no prior identity or dependent resource.
 // applied requires the identity of the verified completed effect. Neither choice infers an outcome.
-func (w ledgerWAL) Recover(ctx context.Context, resource, outcome, identity, version string, args Args) (result []Row, resultErr error) {
+func (w ledgerWAL) Recover(call ClientContext, resource, outcome, identity, version string, args Args) (result []Row, resultErr error) {
+	ctx, e := executionCall(call)
+	if e != nil {
+		return nil, e
+	}
+	if e = checkState(call, w); e != nil {
+		return nil, e
+	}
+	args, e = configureCall(call, args)
+	if e != nil {
+		return nil, e
+	}
 	if err := checkWAL(w); err != nil {
 		return nil, err
 	}
@@ -139,9 +149,14 @@ type recoveryPlan struct {
 	args     Args
 }
 
-func (p recoveryPlan) Open(ctx context.Context) (Rows, error) {
+func (p recoveryPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	d := p.decision
-	rows, err := p.config.Recover(ctx, d.resource, d.outcome, d.identity, d.version, p.args)
+	rows, err := p.config.Recover(clientOf(ctx), d.resource, d.outcome, d.identity, d.version, p.args)
 	if err != nil {
 		return nil, err
 	}

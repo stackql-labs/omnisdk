@@ -103,19 +103,19 @@ components:
 			if err != nil {
 				t.Fatal(err)
 			}
-			table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.items")
+			table, err := omnisdk.DescribeTable(testClient(nil), dir, "stackql_unstable_p.s.items")
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"i": table})
+			resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"i": table})
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: resolved.Params(), ReadHintsByAlias: map[string]omnisdk.ReadHints{"i": hint}})
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: resolved.Params(), ReadHintsByAlias: map[string]omnisdk.ReadHints{"i": hint}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}

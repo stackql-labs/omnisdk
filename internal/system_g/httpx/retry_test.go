@@ -16,6 +16,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/admit"
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/retry"
+	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 )
 
 // Admission caps concurrent requests to one backend: PerScope(2) against a slow server must never
@@ -77,6 +78,15 @@ func collect(t *testing.T, ctx context.Context, op facade.Operator) []string {
 	return out
 }
 
+type attemptCounter struct{ calls, bytes atomic.Uint64 }
+
+func (c *attemptCounter) ObserveSite(site string, requests, bytes, rows uint64) {
+	if site == "lookup" {
+		c.calls.Add(requests)
+		c.bytes.Add(bytes)
+	}
+}
+
 // A flaky endpoint (503 twice, then 200) must be recovered by the run's retry policy: httpx
 // reattempts on the ephemeral status and emits the eventual success.
 func TestHTTPXRetriesEphemeral(t *testing.T) {
@@ -93,8 +103,13 @@ func TestHTTPXRetriesEphemeral(t *testing.T) {
 	ctx := retry.WithPolicy(context.Background(), retry.New(retry.Config{
 		Tries: 5, Backoff: retry.NewFullJitter(time.Millisecond, time.Second),
 	}))
+	usage := new(attemptCounter)
+	ctx = trace.WithSite(trace.WithObserver(ctx, usage), "lookup")
 	bodies := collect(t, ctx, Make(Request{Method: http.MethodGet, URL: srv.URL}, nil)(nil))
 
+	if usage.calls.Load() != 3 || usage.bytes.Load() != 12 {
+		t.Errorf("usage=%d requests, %d bytes", usage.calls.Load(), usage.bytes.Load())
+	}
 	if len(bodies) != 1 || bodies[0] != "ok" {
 		t.Fatalf("bodies = %v, want one \"ok\"", bodies)
 	}

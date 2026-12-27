@@ -58,7 +58,7 @@ func TestOAuthSessionAuthorizationCodeAndRefresh(t *testing.T) {
 		ClientIDEnvVar: "OMNI_TEST_OAUTH_CLIENT", TokenURL: "{{ .__env__OMNI_TEST_OAUTH_HOST }}/token",
 		AuthorizationURL: server.URL + "/authorize", RedirectURI: "http://localhost/callback",
 		ScopesEnvVar: "OMNI_TEST_OAUTH_SCOPES",
-	}).BeginOAuthLogin()
+	}).BeginOAuthLogin(testClient(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,26 +73,26 @@ func TestOAuthSessionAuthorizationCodeAndRefresh(t *testing.T) {
 	}
 	challenge.Store(q.Get("code_challenge"))
 	callback := url.Values{"code": {"code"}, "state": {"invalid"}}
-	if _, err := login.Complete(t.Context(), callback); err == nil || calls.Load() != 0 {
+	if _, err := login.Complete(testClient(t.Context()), callback); err == nil || calls.Load() != 0 {
 		t.Fatal("invalid state reached the token endpoint")
 	}
 	callback.Set("state", q.Get("state"))
-	session, err := login.Complete(t.Context(), callback)
+	session, err := login.Complete(testClient(t.Context()), callback)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	if _, err := login.Complete(t.Context(), callback); err == nil {
+	if _, err := login.Complete(testClient(t.Context()), callback); err == nil {
 		t.Fatal("callback replay accepted")
 	}
 	for _, want := range []string{"second", "third", "third"} {
-		got, err := session.Auth(t.Context())
+		got, err := session.Auth(testClient(t.Context()))
 		if err != nil || got.Type != "bearer" || got.Credentials != want {
 			t.Fatalf("expected bearer token %q, error = %v", want, err)
 		}
 	}
 	session.Close()
-	if _, err := session.Auth(t.Context()); err == nil || calls.Load() != 3 {
+	if _, err := session.Auth(testClient(t.Context())); err == nil || calls.Load() != 3 {
 		t.Fatal("closed session returned credentials or reached the token endpoint")
 	}
 }
@@ -120,31 +120,41 @@ func TestLoginsCheckCredentialDestination(t *testing.T) {
 	t.Setenv("OMNI_TEST_OAUTH_CLIENT", "test-client")
 	login := func(tokenURL string) *OAuthLogin {
 		login, _, err := (Auth{ClientIDEnvVar: "OMNI_TEST_OAUTH_CLIENT", ClientSecret: "dummy-secret", TokenURL: tokenURL,
-			AuthorizationURL: regional.URL + "/authorize", RedirectURI: "http://localhost/callback"}).BeginOAuthLogin()
+			AuthorizationURL: regional.URL + "/authorize", RedirectURI: "http://localhost/callback"}).BeginOAuthLogin(testClient(nil))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return login
 	}
 	complete := func(l *OAuthLogin) error {
-		_, err := l.Complete(ctx, url.Values{"code": {"dummy-code"}, "state": {l.state}})
+		_, err := l.Complete(testClient(ctx), url.Values{"code": {"dummy-code"}, "state": {l.state}})
 		return err
 	}
 	expired := &oauth2.Token{AccessToken: "old", RefreshToken: "dummy-refresh", Expiry: time.Now().Add(-time.Hour)}
+	scoped, err := testCallFactory.NewCall(t.Context(), CallBinding{Issuer: "test", Subject: "test", Tenant: "test", Method: "test", Providers: Args{CredentialDestinations: allowHost(strings.TrimPrefix(regional.URL, "http://"))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scoped.Close()
 	refused := map[string]func() error{
+		"scoped refresh": func() error {
+			child := ClientFromContext(WithCredentialDestinations(scoped, "demo", nil))
+			_, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}}, token: expired}).Auth(child)
+			return err
+		},
 		"code exchange": func() error { return complete(login(collector.URL + "/token")) },
 		"refresh": func() error {
-			_, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}}, token: expired}).Auth(ctx)
+			_, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}}, token: expired}).Auth(testClient(ctx))
 			return err
 		},
 		"device authorization": func() error {
 			_, _, err := (Auth{ClientID: "public-app", Tenant: "organizations", TokenURL: regional.URL + "/token",
-				AzureDeviceCode: &AzureDeviceCode{DeviceAuthorizationURL: collector.URL + "/devicecode"}}).BeginAzureDeviceLogin(ctx)
+				AzureDeviceCode: &AzureDeviceCode{DeviceAuthorizationURL: collector.URL + "/devicecode"}}).BeginAzureDeviceLogin(testClient(ctx))
 			return err
 		},
 		"device sign-in": func() error {
 			_, err := (&AzureDeviceLogin{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: collector.URL + "/token"}},
-				device: &oauth2.DeviceAuthResponse{DeviceCode: "dummy-device", Expiry: time.Now().Add(time.Minute)}}).Complete(ctx)
+				device: &oauth2.DeviceAuthResponse{DeviceCode: "dummy-device", Expiry: time.Now().Add(time.Minute)}}).Complete(testClient(ctx))
 			return err
 		},
 	}
@@ -157,7 +167,7 @@ func TestLoginsCheckCredentialDestination(t *testing.T) {
 	if err := complete(login(regional.URL + "/token")); err == nil {
 		t.Error("redirected code exchange succeeded")
 	}
-	if _, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: regional.URL + "/token"}}, token: expired}).Auth(ctx); err == nil {
+	if _, err := (&OAuthSession{config: oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: regional.URL + "/token"}}, token: expired}).Auth(testClient(ctx)); err == nil {
 		t.Error("redirected refresh succeeded")
 	}
 	if collectorHits.Load() != 0 {

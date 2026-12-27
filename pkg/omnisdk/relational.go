@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stackql-labs/omnisdk/internal/semantics"
@@ -497,12 +498,31 @@ type replayKey struct{}
 
 // withReplay gives a run its own replay store: rows are shared within one run, never across runs.
 func withReplay(ctx context.Context) context.Context {
-	return context.WithValue(ctx, replayKey{}, &replayStore{entries: map[string]*replayEntry{}})
+	return withReplayLimit(ctx, 0)
+}
+
+// ErrReplayLimit reports that a local join could not retain another row.
+var ErrReplayLimit = errors.New("omnisdk: replay row budget exhausted")
+
+func withReplayLimit(ctx context.Context, limit uint64) context.Context {
+	s := &replayStore{run: ctx, limit: limit, entries: map[string]*replayEntry{}}
+	if c := clientOf(ctx); c != nil && c.Policies().Resources().Budget().MaxPeakBytes > 0 {
+		s.call = c
+		context.AfterFunc(ctx, s.release)
+	}
+	return context.WithValue(ctx, replayKey{}, s)
 }
 
 type replayStore struct {
-	mu      sync.Mutex
-	entries map[string]*replayEntry
+	call      ClientContext
+	chargesMu sync.Mutex
+	charges   []Reservation
+	closed    bool
+	run       context.Context
+	limit     uint64
+	rows      atomic.Uint64
+	mu        sync.Mutex
+	entries   map[string]*replayEntry
 }
 
 // entry returns the recording for key, starting it on first use.
@@ -512,21 +532,23 @@ func (s *replayStore) entry(key string, open func() facade.Records) *replayEntry
 	if e, ok := s.entries[key]; ok {
 		return e
 	}
-	e := &replayEntry{}
+	e := &replayEntry{store: s}
 	e.cond = sync.NewCond(&e.mu)
 	s.entries[key] = e
-	go e.record(open)
+	go e.record(s, open)
 	return e
 }
 
 // replayEntry records one run of a node as its rows arrive, so a reader streams them as they come
 // rather than waiting for the whole listing.
 type replayEntry struct {
-	mu   sync.Mutex
-	cond *sync.Cond
-	recs []facade.Record
-	done bool
-	err  error
+	store    *replayStore
+	indexErr error
+	mu       sync.Mutex
+	cond     *sync.Cond
+	recs     []facade.Record
+	done     bool
+	err      error
 	// index maps a column to the positions of the rows holding each key, built up to indexed[column]
 	// on demand. unkeyed are rows that are not documents, which a match condition passes through.
 	index      map[string]map[string][]int
@@ -556,6 +578,12 @@ func (e *replayEntry) catchUp(column string) map[string][]int {
 			continue
 		}
 		if k, ok := joinKey(row[column]); ok {
+			if e.store != nil {
+				if err := e.store.retain(uint64(len(k)) + 8); err != nil {
+					e.indexErr = err
+					return nil
+				}
+			}
 			idx[k] = append(idx[k], i)
 		}
 	}
@@ -563,17 +591,77 @@ func (e *replayEntry) catchUp(column string) map[string][]int {
 	return idx
 }
 
-func (e *replayEntry) record(open func() facade.Records) {
+// A replay cannot wait for its own storage to drain. Refuse the next
+// retained item before appending it when the shared budget is full.
+func (s *replayStore) retain(n uint64) error {
+	if s.call == nil {
+		return nil
+	}
+	r, err := s.call.Acquire(s.run, Demand{Bytes: n, Retained: true})
+	if err != nil {
+		return err
+	}
+	s.chargesMu.Lock()
+	defer s.chargesMu.Unlock()
+	if s.closed {
+		r.Release()
+		return context.Canceled
+	}
+	s.charges = append(s.charges, r)
+	return nil
+}
+func (s *replayStore) release() {
+	s.chargesMu.Lock()
+	s.closed = true
+	grants := s.charges
+	s.charges = nil
+	s.chargesMu.Unlock()
+	for _, r := range grants {
+		r.Release()
+	}
+}
+func (e *replayEntry) record(store *replayStore, open func() facade.Records) {
+	ctx := store.run
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var err error
 	in := open()
 	defer in.Close()
-	for in.Next(context.Background()) {
+	for ctx.Err() == nil && in.Next(ctx) {
+		if store.limit > 0 && store.rows.Add(1) > store.limit {
+			err = ErrReplayLimit
+			break
+		}
+		rec := in.Record()
+		if store.call != nil {
+			row, ok := bind.DocMap(rec)
+			if !ok {
+				err = ErrClientLimit
+				break
+			}
+			data, encodeErr := json.Marshal(row)
+			if encodeErr != nil {
+				err = ErrClientLimit
+				break
+			}
+			if err = store.retain(uint64(len(data))); err != nil {
+				break
+			}
+		}
 		e.mu.Lock()
-		e.recs = append(e.recs, in.Record())
+		e.recs = append(e.recs, rec)
 		e.mu.Unlock()
 		e.cond.Broadcast()
 	}
 	e.mu.Lock()
-	e.done, e.err = true, in.Err()
+	if err == nil {
+		err = in.Err()
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	e.done, e.err = true, err
 	e.mu.Unlock()
 	e.cond.Broadcast()
 }
@@ -640,6 +728,9 @@ func (r *probeReader) Next(ctx context.Context) bool {
 	defer e.mu.Unlock()
 	for ctx.Err() == nil {
 		hits := e.catchUp(r.column)[r.key]
+		if e.indexErr != nil {
+			return false
+		}
 		next := -1
 		if r.i < len(hits) {
 			next = hits[r.i]
@@ -667,6 +758,9 @@ func (r *probeReader) Record() facade.Record { return r.cur }
 func (r *probeReader) Err() error {
 	r.e.mu.Lock()
 	defer r.e.mu.Unlock()
+	if r.e.indexErr != nil {
+		return r.e.indexErr
+	}
 	return r.e.err
 }
 

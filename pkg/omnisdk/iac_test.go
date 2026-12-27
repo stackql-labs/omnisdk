@@ -138,12 +138,12 @@ func TestNetworkProvisionAppliesBothStepsAndStampsTags(t *testing.T) {
 		"vpc_tags":    `{"Name":"demo-vpc","env":"dev"}`,
 		"subnet_tags": `{"Name":"demo-subnet"}`,
 	})
-	pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", t.TempDir(), "run-1"), awsArgs(srv))
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", t.TempDir(), "run-1"), awsArgs(srv))
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
 
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -197,11 +197,11 @@ func TestNetworkProvisionRerunIssuesNoCreates(t *testing.T) {
 		resources := render(t, map[string]string{
 			"region": "us-east-1", "vpc_cidr": "10.0.0.0/16", "subnet_cidr": "10.0.1.0/24",
 		})
-		pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, id), awsArgs(srv))
+		pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, id), awsArgs(srv))
 		if err != nil {
 			t.Fatalf("plan: %v", err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -259,11 +259,11 @@ func TestSameBlueprintUnderTwoNames(t *testing.T) {
 	state := t.TempDir()
 	inputs := map[string]string{"region": "us-east-1", "vpc_cidr": "10.0.0.0/16", "subnet_cidr": "10.0.1.0/24"}
 	for _, name := range []string{"alpha", "beta"} {
-		pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(render(t, inputs)), omnisdk.NewLedger(name, state, "run-"+name), awsArgs(srv))
+		pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(render(t, inputs)), omnisdk.NewLedger(name, state, "run-"+name), awsArgs(srv))
 		if err != nil {
 			t.Fatalf("%s plan: %v", name, err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatalf("%s open: %v", name, err)
 		}
@@ -328,11 +328,11 @@ func TestConvergeParallelismIsTunable(t *testing.T) {
 		}
 		args := awsArgs(srv)
 		args.Tuning.Parallelism = parallelism
-		pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("par", t.TempDir(), "run"), args)
+		pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("par", t.TempDir(), "run"), args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -372,12 +372,12 @@ func TestConvergeOnABusyCollection(t *testing.T) {
 	var seen []string
 	srv := fakeEC2(t, &seen, &map[string]string{})
 	defer srv.Close()
-	pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(render(t, map[string]string{
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(render(t, map[string]string{
 		"region": "us-east-1", "vpc_cidr": "10.0.0.0/16", "subnet_cidr": "10.0.1.0/24"})), omnisdk.NewLedger("busy", state, "run"), awsArgs(srv))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = pl.Open(context.Background())
+	_, err = pl.Open(testClient(context.Background()))
 	if err == nil || err.Error() != `omnisdk: collection "busy" is busy with another run` {
 		t.Errorf("err = %v", err)
 	}

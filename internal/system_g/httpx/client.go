@@ -16,6 +16,7 @@ import (
 	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"github.com/stackql-labs/omnisdk/internal/system_g/readcache"
 	"github.com/stackql-labs/omnisdk/internal/system_g/requestpolicy"
+	"github.com/stackql-labs/omnisdk/internal/system_g/trace"
 )
 
 // The HTTP client is a RUN policy, carried on ctx alongside retry, admission and the result budget —
@@ -249,4 +250,65 @@ func ignoredReadStatus(ctx context.Context, status int, body []byte) bool {
 		observer.IgnoredStatus(status, string(body))
 	}
 	return true
+}
+
+// Charge each RoundTrip, including redirects. The slot covers consumption of
+// the response body and is returned before net/http follows another hop.
+func dispatch(client *http.Client, req *http.Request) (*http.Response, error) {
+	c := *client
+	next := c.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	c.Transport = attemptTransport{next}
+	return c.Do(req)
+}
+
+func AdmittedTransport(next http.RoundTripper) http.RoundTripper { return attemptTransport{next} }
+
+type attemptTransport struct{ next http.RoundTripper }
+
+func (a attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+	token, err := facade.AdmitAttempt(ctx, requestpolicy.Domain(ctx, req.URL.Host))
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
+	trace.Charge(ctx, 1, 0, 0)
+	resp, err := a.next.RoundTrip(req)
+	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+		if gate, ok := token.(interface{ Backoff(time.Duration) }); ok {
+			gate.Backoff(retryDelay(resp.Header.Get("Retry-After")))
+		}
+	}
+	if err != nil || resp == nil || resp.Body == nil {
+		token.Release()
+		return resp, err
+	}
+	resp.Body = &admittedBody{ReadCloser: resp.Body, token: token}
+	return resp, nil
+}
+
+type admittedBody struct {
+	io.ReadCloser
+	token facade.Token
+	once  sync.Once
+}
+
+func (b *admittedBody) Close() error {
+	defer b.once.Do(b.token.Release)
+	return b.ReadCloser.Close()
+}
+
+func retryDelay(value string) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if deadline, err := http.ParseTime(value); err == nil {
+		return time.Until(deadline)
+	}
+	return 0
 }

@@ -21,7 +21,13 @@ type DeclaredInverse interface {
 }
 
 // DocInverse returns a mutation's declared inverse, if present.
-func DocInverse(dir, address, verb string, opts ...stackqldoc.Option) (DeclaredInverse, error) {
+func DocInverse(call ClientContext, dir, address, verb string, opts ...stackqldoc.Option) (DeclaredInverse, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocInverse(dir, address, verb, opts...)
+}
+func lookupDocInverse(dir, address, verb string, opts ...stackqldoc.Option) (DeclaredInverse, error) {
 	c, err := openDocs(dir, address, opts...)
 	if err != nil {
 		return nil, err
@@ -92,8 +98,14 @@ func NewInverseMutationNode(alias, address, verb, method string, params map[stri
 
 // InverseParameters retains only the declared inverse's inputs, not unrelated
 // fields from the forward request or response.
-func InverseParameters(dir, address, method string, original map[string]string, opts ...stackqldoc.Option) (map[string]string, error) {
-	table, err := DescribeMutation(dir, address, "delete", opts...)
+func InverseParameters(call ClientContext, dir, address, method string, original map[string]string, opts ...stackqldoc.Option) (map[string]string, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupInverseParameters(dir, address, method, original, opts...)
+}
+func lookupInverseParameters(dir, address, method string, original map[string]string, opts ...stackqldoc.Option) (map[string]string, error) {
+	table, err := lookupDescribeMutation(dir, address, "delete", opts...)
 	if err != nil {
 		return nil, err
 	}

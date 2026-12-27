@@ -36,14 +36,14 @@ func tenancyRegistry(t *testing.T, endpoint string) string {
 }
 func consumeTenantPlan(t *testing.T, registry, address string, args omnisdk.Args) {
 	t.Helper()
-	plan, err := omnisdk.NewSelectFromCatalog(registry, address, args)
+	plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), registry, address, args)
 	if err != nil {
 		t.Error(err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rows, err := plan.Open(ctx)
+	rows, err := plan.Open(testClient(ctx))
 	if err != nil {
 		t.Error(err)
 		return
@@ -75,56 +75,56 @@ func TestClientSessionCredentialsSnapshotsAndSecretStore(t *testing.T) {
 	if err := store.Set(context.Background(), "account-b", authJSON); err != nil {
 		t.Fatal(err)
 	}
-	session, err := omnisdk.NewClientSession(omnisdk.Args{}, store)
+	session, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.SetProvider("east", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account-a", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "first"}, Params: map[string]string{"region": "east"}}); err != nil {
+	if err := session.SetProvider(testClient(nil), "east", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account-a", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "first"}, Params: map[string]string{"region": "east"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.SetProvider("west", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account-b", AuthSecret: "account-b", Params: map[string]string{"region": "west"}}); err != nil {
+	if err := session.SetProvider(testClient(nil), "west", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account-b", AuthSecret: "account-b", Params: map[string]string{"region": "west"}}); err != nil {
 		t.Fatal(err)
 	}
-	old, err := session.Snapshot(context.Background())
+	old, err := session.Snapshot(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.PatchAuth("east", map[string]any{"credentials": "changed"}); err != nil {
+	if err := session.PatchAuth(testClient(nil), "east", map[string]any{"credentials": "changed"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.PatchAuth("east", map[string]any{"scopes": 42}); err == nil {
+	if err := session.PatchAuth(testClient(nil), "east", map[string]any{"scopes": 42}); err == nil {
 		t.Fatal("accepted invalid auth type")
 	}
-	if err := session.PatchAuth("east", map[string]any{"typo": "secret"}); err == nil {
+	if err := session.PatchAuth(testClient(nil), "east", map[string]any{"typo": "secret"}); err == nil {
 		t.Fatal("accepted unknown auth field")
 	}
-	current, err := session.Snapshot(context.Background())
+	current, err := session.Snapshot(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	consumeTenantPlan(t, root, "east.things.items", old)
 	consumeTenantPlan(t, root, "east.things.items", current)
 	consumeTenantPlan(t, root, "west.things.items", current)
-	if err := session.UnsetAuth("east", "credentials"); err != nil {
+	if err := session.UnsetAuth(testClient(nil), "east", "credentials"); err != nil {
 		t.Fatal(err)
 	}
-	unset, err := session.Snapshot(context.Background())
+	unset, err := session.Snapshot(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if unset.ProviderAliases["east"].Auth.Credentials != "" {
 		t.Fatal("UNSET did not clear field")
 	}
-	if err := session.UnsetAuth("east"); err != nil {
+	if err := session.UnsetAuth(testClient(nil), "east"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.Snapshot(context.Background()); err == nil {
+	if _, err := session.Snapshot(testClient(context.Background())); err == nil {
 		t.Fatal("unset auth silently fell back")
 	}
-	if err := session.UnsetProvider("east"); err != nil {
+	if err := session.UnsetProvider(testClient(nil), "east"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.Snapshot(context.Background()); err != nil {
+	if _, err := session.Snapshot(testClient(context.Background())); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -159,12 +159,12 @@ func TestTenancyAdmissionSharedAcrossQueriesAndIndependentAcrossAccounts(t *test
 	}))
 	defer server.Close()
 	root := tenancyRegistry(t, server.URL)
-	session, err := omnisdk.NewClientSession(omnisdk.Args{}, nil)
+	session, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"a", "b"} {
-		if err := session.SetProvider(name, omnisdk.ProviderBinding{Provider: "demo", Tenancy: name, Auth: &omnisdk.Auth{Type: "bearer", Credentials: name}, Tuning: omnisdk.ProviderTuning{MaxConcurrent: 1}}); err != nil {
+		if err := session.SetProvider(testClient(nil), name, omnisdk.ProviderBinding{Provider: "demo", Tenancy: name, Auth: &omnisdk.Auth{Type: "bearer", Credentials: name}, Tuning: omnisdk.ProviderTuning{MaxConcurrent: 1}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,7 +174,7 @@ func TestTenancyAdmissionSharedAcrossQueriesAndIndependentAcrossAccounts(t *test
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				args, err := session.Snapshot(context.Background())
+				args, err := session.Snapshot(testClient(context.Background()))
 				if err != nil {
 					t.Error(err)
 					return
@@ -222,11 +222,11 @@ func TestProviderAliasGraphUsesSeparateCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(root, graph, args)
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), root, graph, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,14 +243,14 @@ func TestProviderAliasGraphUsesSeparateCredentials(t *testing.T) {
 	}
 }
 func BenchmarkClientSessionSnapshot(b *testing.B) {
-	s, err := omnisdk.NewClientSession(omnisdk.Args{}, nil)
+	s, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{}, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
-	s.SetProvider("account", omnisdk.ProviderBinding{Provider: "aws", Tenancy: "one", Auth: &omnisdk.Auth{AccessKeyID: "key", SecretAccessKey: "secret"}})
+	s.SetProvider(testClient(nil), "account", omnisdk.ProviderBinding{Provider: "aws", Tenancy: "one", Auth: &omnisdk.Auth{AccessKeyID: "key", SecretAccessKey: "secret"}})
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := s.Snapshot(context.Background()); err != nil {
+		if _, err := s.Snapshot(testClient(context.Background())); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -281,12 +281,12 @@ func TestTenancyAccessRequiresExplicitPermission(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := omnisdk.Args{Caller: caller, RequireCaller: true, ProviderAliases: map[string]omnisdk.ProviderBinding{"account": {Provider: "demo", Tenancy: "account", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "account-token"}}}}
-		plan, err := omnisdk.NewSelectFromCatalog(root, "account.things.items", args)
+		plan, err := omnisdk.NewSelectFromCatalog(callerClient(nil, caller), root, "account.things.items", args)
 		if err != nil {
 			t.Fatal(err)
 		}
 		before := calls.Load()
-		rows, err := plan.Open(context.Background())
+		rows, err := plan.Open(callerClient(nil, caller))
 		if !allowed {
 			if !errors.Is(err, authorization.ErrDenied) || calls.Load() != before {
 				t.Fatalf("err=%v calls=%d", err, calls.Load())
@@ -308,11 +308,11 @@ func TestTenancyAccessRequiresExplicitPermission(t *testing.T) {
 	}
 }
 func TestSessionConcurrentMutationAndSnapshots(t *testing.T) {
-	s, err := omnisdk.NewClientSession(omnisdk.Args{}, nil)
+	s, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetProvider("account", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "initial"}}); err != nil {
+	if err := s.SetProvider(testClient(nil), "account", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "account", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "initial"}}); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -321,11 +321,11 @@ func TestSessionConcurrentMutationAndSnapshots(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := range 20 {
-				if err := s.PatchAuth("account", map[string]any{"credentials": fmt.Sprint(i)}); err != nil {
+				if err := s.PatchAuth(testClient(nil), "account", map[string]any{"credentials": fmt.Sprint(i)}); err != nil {
 					t.Error(err)
 					return
 				}
-				args, err := s.Snapshot(context.Background())
+				args, err := s.Snapshot(testClient(context.Background()))
 				if err != nil {
 					t.Error(err)
 					return
@@ -335,7 +335,7 @@ func TestSessionConcurrentMutationAndSnapshots(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	args, err := s.Snapshot(context.Background())
+	args, err := s.Snapshot(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,11 +362,11 @@ func TestTenancyCacheIsolation(t *testing.T) {
 		args.ProviderAliases[name] = omnisdk.ProviderBinding{Provider: "demo", Tenancy: name, Auth: &omnisdk.Auth{Type: "bearer", Credentials: name}}
 	}
 	for _, name := range []string{"a", "b", "a", "b"} {
-		plan, err := omnisdk.NewSelectFromCatalog(root, name+".things.items", args)
+		plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, name+".things.items", args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := plan.Open(context.Background())
+		rows, err := plan.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -384,7 +384,7 @@ func TestTenancyCacheIsolation(t *testing.T) {
 		t.Fatalf("wire calls=%d, want two cache misses", calls.Load())
 	}
 	args.ReadCachePartition = ""
-	if _, err := omnisdk.NewSelectFromCatalog(root, "a.things.items", args); err == nil {
+	if _, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "a.things.items", args); err == nil {
 		t.Fatal("inferred caller cache partition")
 	}
 }
@@ -403,32 +403,32 @@ func TestSessionSelectiveSnapshotsAndCacheGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cache.Close()
-	s, err := omnisdk.NewClientSession(omnisdk.Args{ReadCache: cache, ReadCachePartition: "caller"}, nil)
+	s, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{ReadCache: cache, ReadCachePartition: "caller"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetProvider("one", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "first"}}); err != nil {
+	if err := s.SetProvider(testClient(nil), "one", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "first"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetProvider("unrelated", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "unrelated", AuthSecret: "unavailable"}); err != nil {
+	if err := s.SetProvider(testClient(nil), "unrelated", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "unrelated", AuthSecret: "unavailable"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Snapshot(context.Background()); err == nil {
+	if _, err := s.Snapshot(testClient(context.Background())); err == nil {
 		t.Fatal("ignored unresolved selected secret")
 	}
-	if _, err := s.Snapshot(context.Background(), "unknown"); err == nil {
+	if _, err := s.Snapshot(testClient(context.Background()), "unknown"); err == nil {
 		t.Fatal("ignored unknown selected alias")
 	}
 	read := func(want string) {
-		args, err := s.Snapshot(context.Background(), "one")
+		args, err := s.Snapshot(testClient(context.Background()), "one")
 		if err != nil {
 			t.Fatal(err)
 		}
-		plan, err := omnisdk.NewSelectFromCatalog(root, "one.things.items", args)
+		plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "one.things.items", args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := plan.Open(context.Background())
+		rows, err := plan.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +444,7 @@ func TestSessionSelectiveSnapshotsAndCacheGeneration(t *testing.T) {
 	}
 	read("Bearer first")
 	read("Bearer first")
-	if err := s.PatchAuth("one", map[string]any{"credentials": "second"}); err != nil {
+	if err := s.PatchAuth(testClient(nil), "one", map[string]any{"credentials": "second"}); err != nil {
 		t.Fatal(err)
 	}
 	read("Bearer second")
@@ -452,7 +452,7 @@ func TestSessionSelectiveSnapshotsAndCacheGeneration(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("requests=%d", calls.Load())
 	}
-	if err := s.SetProvider("conflict", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", Auth: &omnisdk.Auth{}, Tuning: omnisdk.ProviderTuning{MaxConcurrent: 5}}); err == nil {
+	if err := s.SetProvider(testClient(nil), "conflict", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", Auth: &omnisdk.Auth{}, Tuning: omnisdk.ProviderTuning{MaxConcurrent: 5}}); err == nil {
 		t.Fatal("allowed conflicting limit on an unselected alias")
 	}
 }
@@ -482,13 +482,13 @@ func TestAWSProviderAliasesSignWithTheirOwnKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery(corpus, g, args)
+	p, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -523,11 +523,11 @@ func TestSessionExternalSecretRotationInvalidatesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := omnisdk.NewClientSession(omnisdk.Args{ReadCache: cache, ReadCachePartition: "caller"}, store)
+	s, err := omnisdk.NewClientSession(testClient(nil), omnisdk.Args{ReadCache: cache, ReadCachePartition: "caller"}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetProvider("one", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", AuthSecret: "auth"}); err != nil {
+	if err := s.SetProvider(testClient(nil), "one", omnisdk.ProviderBinding{Provider: "demo", Tenancy: "one", AuthSecret: "auth"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, credential := range []string{"first", "second"} {
@@ -536,15 +536,15 @@ func TestSessionExternalSecretRotationInvalidatesCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 {
-			args, err := s.Snapshot(context.Background())
+			args, err := s.Snapshot(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := omnisdk.NewSelectFromCatalog(root, "one.things.items", args)
+			p, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "one.things.items", args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := p.Open(context.Background())
+			rows, err := p.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}

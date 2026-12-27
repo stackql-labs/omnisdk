@@ -57,9 +57,9 @@ func (o countedEffect) Open(ctx context.Context) facade.Records {
 		return failed(fmt.Errorf("response lost after remote create"))
 	}
 	if o.outcome == "missing" {
-		return staticOp{rows: []map[string]any{{"accepted": true}}}.Open(ctx)
+		return staticOp{rows: []map[string]any{{"accepted": true}}}.Open(testClient(ctx))
 	}
-	return staticOp{rows: []map[string]any{{"id": "remote-1"}}}.Open(ctx)
+	return staticOp{rows: []map[string]any{{"id": "remote-1"}}}.Open(testClient(ctx))
 }
 
 func TestManagedLedgerCrashBoundaries(t *testing.T) {

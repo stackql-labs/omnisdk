@@ -25,6 +25,17 @@ func run(args []string) error {
 	registry, endpoint, mode := args[0], args[1], args[2]
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	factory := omnisdk.NewClientContextFactory(omnisdk.ClientOptions{TrustedLocal: true})
+	binding, err := omnisdk.LocalBinding()
+	if err != nil {
+		return err
+	}
+	call, err := factory.NewCall(ctx, binding)
+	if err != nil {
+		return err
+	}
+	defer call.Close()
+
 	folders := func(parent string) (omnisdk.Plan, error) {
 		graph, err := omnisdk.NewGraph([]omnisdk.Node{
 			omnisdk.NewNode("folder", "stackql_unstable_tree.things.folders", map[string]string{"parent": parent}),
@@ -32,7 +43,7 @@ func run(args []string) error {
 		if err != nil {
 			return nil, err
 		}
-		return omnisdk.NewGraphQuery(registry, graph, omnisdk.Args{Endpoint: endpoint})
+		return omnisdk.NewGraphQuery(call, registry, graph, omnisdk.Args{Endpoint: endpoint})
 	}
 	seed, err := folders("root")
 	if err != nil {
@@ -53,7 +64,7 @@ func run(args []string) error {
 		if err != nil {
 			return nil, err
 		}
-		dependent, err := omnisdk.NewGraphQuery(registry, graph, omnisdk.Args{Relations: map[string]omnisdk.Relation{rel.Address(): rel}})
+		dependent, err := omnisdk.NewGraphQuery(call, registry, graph, omnisdk.Args{Relations: map[string]omnisdk.Relation{rel.Address(): rel}})
 		if err != nil {
 			return nil, err
 		}
@@ -66,7 +77,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	rows, err := mainPlan.Open(ctx)
+	rows, err := mainPlan.Open(call)
 	if err != nil {
 		return err
 	}

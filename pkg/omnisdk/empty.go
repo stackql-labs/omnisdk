@@ -1,10 +1,13 @@
 package omnisdk
 
-import "context"
-
 type emptyPlan struct{}
 
-func (emptyPlan) Open(ctx context.Context) (Rows, error) {
+func (emptyPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
