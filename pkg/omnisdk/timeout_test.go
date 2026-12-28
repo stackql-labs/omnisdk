@@ -42,7 +42,7 @@ func TestRequestTimeoutThroughPublicPlan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 				Endpoint: srv.URL, InsecureSkipTLSVerify: tls,
 				// Allow TLS setup on busy runners before testing the stalled body.
 				Tuning: omnisdk.Tuning{RequestTimeout: 500 * time.Millisecond},
@@ -53,7 +53,7 @@ func TestRequestTimeoutThroughPublicPlan(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			start := time.Now()
-			rows, err := plan.Open(ctx)
+			rows, err := plan.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestProviderTimeoutInheritanceAndIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 				Endpoint: srv.URL, Tuning: omnisdk.Tuning{RequestTimeout: tc.global},
 				TuningByProvider: map[string]omnisdk.ProviderTuning{tc.key: {RequestTimeout: tc.override}},
 			})
@@ -113,7 +113,7 @@ func TestProviderTimeoutInheritanceAndIsolation(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			rows, err := pl.Open(ctx)
+			rows, err := pl.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestProviderRetryOverride(t *testing.T) {
 			}))
 			defer srv.Close()
 			g, _ := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("n", "stackql_unstable_linked.things.items", nil)}, nil)
-			pl, err := omnisdk.NewGraphQuery(registry, g, omnisdk.Args{Endpoint: srv.URL,
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), registry, g, omnisdk.Args{Endpoint: srv.URL,
 				Tuning:           omnisdk.Tuning{RetryTries: 2},
 				TuningByProvider: map[string]omnisdk.ProviderTuning{"linked": {RetryTries: tries}},
 			})
@@ -168,7 +168,7 @@ func TestProviderRetryOverride(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			rows, err := pl.Open(ctx)
+			rows, err := pl.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -204,7 +204,7 @@ func TestProviderTimeoutIncludesAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 		Endpoint: srv.URL, Tuning: omnisdk.Tuning{RequestTimeout: 500 * time.Millisecond},
 		TuningByProvider: map[string]omnisdk.ProviderTuning{"oauthp": {RequestTimeout: 20 * time.Millisecond}},
 		AuthByProvider:   map[string]*omnisdk.Auth{"oauthp": {Type: "client_credentials", ClientID: "id", ClientSecret: "secret", TokenURL: srv.URL + "/token"}},
@@ -215,7 +215,7 @@ func TestProviderTimeoutIncludesAuthentication(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestProviderConcurrencySharedAcrossExchanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL,
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL,
 		Tuning:           omnisdk.Tuning{MaxPerHost: 4},
 		TuningByProvider: map[string]omnisdk.ProviderTuning{"linked": {MaxPerHost: 1}},
 	})
@@ -265,7 +265,7 @@ func TestProviderConcurrencySharedAcrossExchanges(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

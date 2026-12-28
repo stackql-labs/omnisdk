@@ -39,7 +39,7 @@ func TestDestroyRecoversMissingMetadataFromMutationJournal(t *testing.T) {
 	if err := log.Resolve(ctx, entry.Key(), entry.Identity(), nil, ver); err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "destroy-recovered"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "destroy-recovered"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestCompletedLedgerSurvivesJournalAndDiagnosticsRemoval(t *testing.T) {
 	state := t.TempDir()
 	resource := omnisdk.NewResource("widget", "widgets", "things.widgets", []byte(`{"size":"S","color":"red"}`), nil, nil, "", "", "id", "id", "")
 	for _, run := range []string{"initial", "reapply"} {
-		pl, err := omnisdk.Prepare(authRegistry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, run), omnisdk.Args{Endpoint: srv.URL})
+		pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, run), omnisdk.Args{Endpoint: srv.URL})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestCompletedLedgerSurvivesJournalAndDiagnosticsRemoval(t *testing.T) {
 	if creates != 1 {
 		t.Fatalf("reapply duplicated the resource: %v", calls)
 	}
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "destroy-without-history"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "destroy-without-history"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -479,7 +479,7 @@ func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http
 		}
 	}
 	_, query := CredentialNames(o.reqT...)
-	resp, err := client.Do(req)
+	resp, err := dispatch(client, req)
 	if err != nil {
 		return 0, nil, nil, redactURLError(refusedDestination(err), query)
 	}
@@ -488,6 +488,7 @@ func (o *op) sendOnce(ctx context.Context, rec facade.Record) (int, []byte, http
 	if err != nil {
 		return 0, nil, resp.Header, err
 	}
+	trace.Charge(ctx, 0, uint64(len(payload)), 0)
 	return resp.StatusCode, payload, resp.Header, nil
 }
 

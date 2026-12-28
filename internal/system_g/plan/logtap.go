@@ -39,12 +39,16 @@ func (t *logTap) Open(ctx context.Context) facade.Records {
 	}
 	buf := buffer.NewBuffer(readers, 1024, buffer.Ahead(readers, buffer.RowsAhead(ctx)))
 	w := trace.Writer(ctx)
+	ctx = trace.WithSite(ctx, t.label)
 	in := t.upstream.Open(ctx)
 	go func() {
 		var cerr error
 		defer func() { buf.Complete(cerr) }()
 		defer in.Close()
+		var count uint64
+		defer func() { trace.Charge(ctx, 0, 0, count) }()
 		for in.Next(ctx) {
+			count++
 			rec := in.Record()
 			if w != io.Discard {
 				if v := rec.Get(facade.AnonymousPayload); v != nil {

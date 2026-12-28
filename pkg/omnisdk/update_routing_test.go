@@ -50,7 +50,7 @@ func TestPublicUpdateCandidatesDoNotExecute(t *testing.T) {
 		changes    []string
 		priorities []int
 	}{{[]string{"color"}, []int{100, 10}}, {[]string{"size"}, []int{10}}, {nil, nil}, {[]string{"unhandled"}, nil}} {
-		candidates, err := omnisdk.UpdateCandidates(context.Background(), dir, map[string][]string{widgets: tc.changes}, omnisdk.Args{})
+		candidates, err := omnisdk.UpdateCandidates(testClient(context.Background()), dir, map[string][]string{widgets: tc.changes}, omnisdk.Args{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,11 +75,11 @@ func TestDesiredStateUsesDeclaredUpdateRoutes(t *testing.T) {
 	defer srv.Close()
 	run := func(id, color string) ([]omnisdk.Row, error) {
 		resource := omnisdk.NewResource("widget", "widgets", "things.widgets", []byte(`{"size":"S","color":"`+color+`"}`), nil, nil, "", "", "id", "id", "")
-		p, err := omnisdk.Prepare(dir, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("routing", state, id), omnisdk.Args{Endpoint: srv.URL})
+		p, err := omnisdk.Prepare(testClient(nil), dir, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("routing", state, id), omnisdk.Args{Endpoint: srv.URL})
 		if err != nil {
 			return nil, err
 		}
-		rows, err := p.Open(context.Background())
+		rows, err := p.Open(testClient(context.Background()))
 		if err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func TestManagedGraphCollectsAllUndeclaredMutations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = omnisdk.ConvergeGraph("unused", "deployment", t.TempDir(), "run", g, nil, omnisdk.Args{})
+	_, err = omnisdk.ConvergeGraph(testClient(nil), "unused", "deployment", t.TempDir(), "run", g, nil, omnisdk.Args{})
 	if err == nil || !strings.Contains(err.Error(), "new_network") || !strings.Contains(err.Error(), "new_lb") {
 		t.Fatalf("blockers=%v", err)
 	}

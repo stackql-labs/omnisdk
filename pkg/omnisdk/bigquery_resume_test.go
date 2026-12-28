@@ -76,13 +76,13 @@ components:
 		}
 	}
 
-	table, err := omnisdk.DescribeTable(dir, "stackql_unstable_bigquery.data.tabledata")
+	table, err := omnisdk.DescribeTable(testClient(nil), dir, "stackql_unstable_bigquery.data.tabledata")
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("t", "bigquery.data.tabledata"), query.Base)},
 		nil, []query.Output{query.NewOutput("", query.NewStar(""))})
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"t": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"t": table})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +108,11 @@ components:
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
 			Body: io.NopCloser(strings.NewReader(body))}, nil
 	})})
-	plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Params: resolved.Params()})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), omnisdk.Args{Params: resolved.Params()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(ctx)
+	rows, err := plan.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

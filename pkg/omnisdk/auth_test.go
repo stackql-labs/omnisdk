@@ -53,7 +53,7 @@ func TestEachProviderAuthenticatesItsOwnWay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("graph: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 		Endpoint: srv.URL,
 		AuthByProvider: map[string]*omnisdk.Auth{
 			"stackql_unstable_bearp": {Credentials: "tok-b"},
@@ -64,7 +64,7 @@ func TestEachProviderAuthenticatesItsOwnWay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -110,12 +110,12 @@ func TestCredentialReachesOnlyItsProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, both, omnisdk.Args{Endpoint: srv.URL,
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, both, omnisdk.Args{Endpoint: srv.URL,
 		AuthByProvider: map[string]*omnisdk.Auth{"bearp": {Credentials: "tok-b"}}})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestCredentialReachesOnlyItsProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = omnisdk.NewGraphQuery(authRegistry, solo, omnisdk.Args{Endpoint: srv.URL,
+	_, err = omnisdk.NewGraphQuery(testClient(nil), authRegistry, solo, omnisdk.Args{Endpoint: srv.URL,
 		AuthByProvider: map[string]*omnisdk.Auth{"keyed": {Credentials: "key-k"}}})
 	if err == nil || !strings.Contains(err.Error(), "bearp bearer credentials cannot be used") {
 		t.Errorf("err = %v, want bearp refused rather than sent keyed's credential", err)
@@ -148,7 +148,7 @@ func TestMissingCredentialIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: "http://127.0.0.1:9"})
+	_, err = omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: "http://127.0.0.1:9"})
 	if err == nil || !strings.Contains(err.Error(), "bearp bearer credentials cannot be used") {
 		t.Errorf("err = %v, want the missing bearer credential named", err)
 	}
@@ -157,7 +157,7 @@ func TestMissingCredentialIsRefused(t *testing.T) {
 // Columns carry the type their document declares.
 func TestColumnTypesComeFromTheSchema(t *testing.T) {
 	requireCorpus(t)
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_google.storage.buckets")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_google.storage.buckets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,11 +209,11 @@ func runNodes(t *testing.T, args omnisdk.Args, nodes ...omnisdk.Node) {
 	if err != nil {
 		t.Fatalf("graph: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, args)
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, args)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -323,11 +323,11 @@ func TestOVHSigningFromTheDocumentAndFromAuth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		pl, err := omnisdk.NewGraphQuery(authRegistry, g, args)
+		pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, args)
 		if err != nil {
 			return err
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err == nil {
 			rows.Close()
 		}
@@ -377,7 +377,7 @@ func TestKubeconfigContext(t *testing.T) {
 // A kubeconfig without a context is refused: which cluster's credentials to send is not a default.
 func TestKubeconfigNeedsAContext(t *testing.T) {
 	g, _ := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("k", "stackql_unstable_kube.things.items", nil)}, nil)
-	_, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{
+	_, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{
 		Params:         map[string]string{"cluster_addr": "x"},
 		AuthByProvider: map[string]*omnisdk.Auth{"kube": {Type: "kubeconfig", Credentials: "apiVersion: v1"}},
 	})
@@ -408,11 +408,11 @@ func iamUsersOnce(t *testing.T, args omnisdk.Args) string {
 		t.Fatal(err)
 	}
 	args.Endpoint, args.Params = srv.URL, map[string]string{"region": "us-east-1"}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, args)
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, args)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,11 +505,11 @@ func bucketsOnce(t *testing.T, srv *httptest.Server, args omnisdk.Args) {
 		t.Fatal(err)
 	}
 	args.Endpoint, args.Params = srv.URL, map[string]string{"project": "demo"}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, args)
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, args)
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,11 +603,11 @@ func TestAzureCLICredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"subscription_id": "sub"}})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"subscription_id": "sub"}})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +630,7 @@ func TestResolvedQueryNeverCarriesCredentials(t *testing.T) {
 	t.Setenv("GOOGLE_CREDENTIALS", serviceAccountKey(t))
 	srv, _, _ := googleStub(t)
 	defer srv.Close()
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_google.storage.buckets")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_google.storage.buckets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,19 +642,19 @@ func TestResolvedQueryNeverCarriesCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"b": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"b": tbl})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, policy := range map[string]omnisdk.Redaction{
 		"unset": nil, "default": omnisdk.DefaultRedaction(), "none": omnisdk.RedactNone(),
 	} {
-		pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(),
+		pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(),
 			omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Redaction: policy})
 		if err != nil {
 			t.Fatalf("%s: plan: %v", name, err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -729,12 +729,12 @@ func TestOneQueryAcrossThreeClouds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{
 		"region": "us-east-1", "project": "demo", "subscription_id": "sub"}})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -783,11 +783,11 @@ func TestExplicitAzureRequestCredentialBypassesDefaultTokenAcquisition(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.NewGraphQuery(corpus, graph, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"subscription_id": "sub"}, AuthByProvider: map[string]*omnisdk.Auth{"azure": {Type: kind, Name: "Authorization", ValuePrefix: "Bearer ", Credentials: "explicit-token"}}})
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), corpus, graph, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"subscription_id": "sub"}, AuthByProvider: map[string]*omnisdk.Auth{"azure": {Type: kind, Name: "Authorization", ValuePrefix: "Bearer ", Credentials: "explicit-token"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -842,10 +842,10 @@ func TestDocumentAuthAlternatives(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pl, err := omnisdk.NewGraphQuery(authRegistry, g, args)
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, args)
 			if err == nil {
 				var rows omnisdk.Rows
-				if rows, err = pl.Open(context.Background()); err == nil {
+				if rows, err = pl.Open(testClient(context.Background())); err == nil {
 					for rows.Next() {
 					}
 					err = rows.Err()
@@ -885,8 +885,8 @@ func TestDocAuthReportsTheSelectedMethod(t *testing.T) {
 	t.Setenv("TEST_ALTS_OVH_AS", "")
 	t.Setenv("TEST_ALTS_OVH_CK", "")
 	for provider, want := range map[string]string{"alts": "bearer", "oauthp": "oauth2"} {
-		if got, err := omnisdk.DocAuth(authRegistry, provider); err != nil || got != want {
-			t.Errorf("DocAuth(%s) = %q, %v, want %q", provider, got, err, want)
+		if got, err := omnisdk.DocAuth(testClient(nil), authRegistry, provider); err != nil || got != want {
+			t.Errorf("DocAuth(testClient(nil),%s) = %q, %v, want %q", provider, got, err, want)
 		}
 	}
 	// The document's own variable names reach an OCI or OVH alternative, as they reach its primary.
@@ -894,7 +894,7 @@ func TestDocAuthReportsTheSelectedMethod(t *testing.T) {
 	t.Setenv("TEST_ALTS_OVH_AK", "alt-ak")
 	t.Setenv("TEST_ALTS_OVH_AS", "alt-as")
 	t.Setenv("TEST_ALTS_OVH_CK", "alt-ck")
-	if got, err := omnisdk.DocAuth(authRegistry, "alts"); err != nil || got != "ovh_signing_v1" {
-		t.Errorf("DocAuth(alts) = %q, %v, want ovh_signing_v1", got, err)
+	if got, err := omnisdk.DocAuth(testClient(nil), authRegistry, "alts"); err != nil || got != "ovh_signing_v1" {
+		t.Errorf("DocAuth(testClient(nil),alts) = %q, %v, want ovh_signing_v1", got, err)
 	}
 }

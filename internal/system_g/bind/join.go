@@ -163,34 +163,27 @@ func (e *bindJoinExchange) WriteTo(w io.Writer) (int64, error) {
 	return total + 1, nil
 }
 
-// Open fans the inner out across outer rows optimistically and EAGERLY: each row's inner is launched
-// as soon as that row arrives — the outer is NOT drained first — so a deep pipeline (descent →
-// projects → buckets) streams instead of running stage-by-stage. Each row is an independent unit,
-// concurrency gated by the ctx limiter (schedule.LimiterFrom) acquired inside the row (as in
-// schedule.Run); rows carry no cross-row dependency, so emission order is not preserved. First error
-// cancels in-flight rows and is returned after they drain.
-func (e *bindJoinExchange) Open(ctx context.Context) facade.Records {
+// Open bounds rows retained by this stage separately from the shared
+// execution limit. A stalled downstream stage must be able to acquire a
+// permit even when the upstream stage has filled its output queue.
+func (e *bindJoinExchange) Open(parent context.Context) facade.Records {
+	ctx, cancel := context.WithCancel(parent)
 	buf := buffer.NewBuffer(e.getReaderCount(), 1024, buffer.Ahead(e.getReaderCount(), buffer.RowsAhead(ctx)))
 	outer := e.outer.Open(ctx)
 	go func() {
 		var cerr error
 		defer func() { buf.Complete(cerr) }()
-		defer outer.Close()
-
-		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		defer outer.Close()
 		lim := schedule.LimiterFrom(ctx)
-
-		var mu sync.Mutex
-		emit := func(rec facade.Record) error {
-			mu.Lock()
-			defer mu.Unlock()
-			if err := buf.Append(ctx, rec); err != nil && !errors.Is(err, buffer.ErrAllReadersClosed) {
-				return err
-			}
-			return nil
+		width := 16
+		if fixed, ok := lim.(interface{ Capacity() int }); ok {
+			width = max(1, fixed.Capacity())
 		}
-
+		window := make(chan struct{}, width)
+		if e.coordinator {
+			lim = nil
+		}
 		var wg sync.WaitGroup
 		var errMu sync.Mutex
 		var firstErr error
@@ -206,9 +199,20 @@ func (e *bindJoinExchange) Open(ctx context.Context) facade.Records {
 			errMu.Unlock()
 		}
 
-		for outer.Next(ctx) {
+	drive:
+		for ctx.Err() == nil {
+			select {
+			case window <- struct{}{}:
+			case <-ctx.Done():
+				break drive
+			}
+			if !outer.Next(ctx) {
+				break
+			}
+
 			row, ok := DocMap(outer.Record())
 			if !ok {
+				<-window
 				continue
 			}
 			// An input with several sources is satisfied by any one of them: the first carrying a
@@ -237,15 +241,48 @@ func (e *bindJoinExchange) Open(ctx context.Context) facade.Records {
 				shaped, err := ApplyInboundContext(ctx, e.inbound, bound, edgeStates)
 				if err != nil {
 					fail(err)
-					continue
+					break
 				}
 				bound = shaped
 			}
-			n := &rowNode{omap: row, bound: bound, e: e, emit: emit}
+			var token facade.Token
+			if lim != nil {
+				var err error
+				token, err = lim.Acquire(ctx)
+				if err != nil {
+					fail(err)
+					break
+				}
+			}
+			n := &rowNode{omap: row, bound: bound, e: e}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				fail(runRow(ctx, n, lim))
+				defer func() { <-window }()
+				defer func() {
+					if token != nil {
+						token.Release()
+					}
+				}()
+				n.emit = func(rec facade.Record) error {
+					if token == nil {
+						return buf.Append(ctx, rec)
+					}
+					if ok, err := buffer.TryAppend(ctx, buf, rec); ok || err != nil {
+						return err
+					}
+					token.Release()
+					token = nil
+					if err := buf.Append(ctx, rec); err != nil {
+						return err
+					}
+					var err error
+					token, err = lim.Acquire(ctx)
+					return err
+				}
+				if ctx.Err() == nil {
+					fail(n.Run(ctx))
+				}
 			}()
 		}
 		if err := outer.Err(); err != nil {
@@ -253,21 +290,21 @@ func (e *bindJoinExchange) Open(ctx context.Context) facade.Records {
 		}
 		wg.Wait()
 		cerr = firstErr
+		if errors.Is(cerr, buffer.ErrAllReadersClosed) {
+			cerr = nil
+		}
 	}()
-	return buf.Reader()
+	return &joinCursor{Records: buf.Reader(), cancel: cancel}
 }
 
-// runRow acquires a fan-out slot (if a limiter is set), runs the row's inner, and releases it —
-// the per-row gate schedule.Run applied, kept for the eager streaming path.
-func runRow(ctx context.Context, n *rowNode, lim facade.Limiter) error {
-	if lim != nil && !n.e.coordinator {
-		tok, err := lim.Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer tok.Release()
-	}
-	return n.Run(ctx)
+type joinCursor struct {
+	facade.Records
+	cancel context.CancelFunc
+}
+
+func (c *joinCursor) Close() error {
+	c.cancel()
+	return c.Records.Close()
 }
 
 // rowNode drives the inner for one outer row and emits its (input, output) tuples (left-outer if

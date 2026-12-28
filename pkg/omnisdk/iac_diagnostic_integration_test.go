@@ -26,11 +26,11 @@ func TestIaCFailurePersistsDiagnosticWithoutHTTPLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	plan, err := omnisdk.Prepare(authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("diagnostic", state, "failed-run"), omnisdk.Args{Endpoint: server.URL})
+	plan, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("diagnostic", state, "failed-run"), omnisdk.Args{Endpoint: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

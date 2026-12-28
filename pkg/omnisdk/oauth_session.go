@@ -35,6 +35,7 @@ type OAuthLoginConfig struct {
 
 // OAuthLogin is a single pending browser authorization.
 type OAuthLogin struct {
+	owner           string
 	mu              sync.Mutex
 	config          oauth2.Config
 	state           string
@@ -45,7 +46,7 @@ type OAuthLogin struct {
 // BeginOAuthLogin starts a host login using the original configuration.
 //
 // Deprecated: Use Auth.BeginOAuthLogin.
-func BeginOAuthLogin(cfg OAuthLoginConfig) (*OAuthLogin, string, error) {
+func BeginOAuthLogin(call ClientContext, cfg OAuthLoginConfig) (*OAuthLogin, string, error) {
 	auth := cfg.Auth
 	auth.AuthorizationURL = orStr(cfg.AuthorizationURL, auth.AuthorizationURL)
 	auth.AuthorizationURLEnvVar = orStr(cfg.AuthorizationURLEnvVar, auth.AuthorizationURLEnvVar)
@@ -53,11 +54,14 @@ func BeginOAuthLogin(cfg OAuthLoginConfig) (*OAuthLogin, string, error) {
 	auth.RedirectURI = orStr(cfg.RedirectURI, auth.RedirectURI)
 	auth.RedirectURIEnvVar = orStr(cfg.RedirectURIEnvVar, auth.RedirectURIEnvVar)
 	auth.ScopesEnvVar = orStr(cfg.ScopesEnvVar, auth.ScopesEnvVar)
-	return auth.BeginOAuthLogin()
+	return auth.BeginOAuthLogin(call)
 }
 
 // BeginOAuthLogin returns a pending login and the URL the host should open.
-func (a Auth) BeginOAuthLogin() (*OAuthLogin, string, error) {
+func (a Auth) BeginOAuthLogin(call ClientContext) (*OAuthLogin, string, error) {
+	if err := validateCall(call); err != nil {
+		return nil, "", err
+	}
 	cfg := a.internal()
 	google := strings.EqualFold(a.Type, "google_sso")
 	if google {
@@ -101,7 +105,7 @@ func (a Auth) BeginOAuthLogin() (*OAuthLogin, string, error) {
 		scopes = []string{"https://www.googleapis.com/auth/cloud-platform"}
 	}
 
-	login := &OAuthLogin{
+	login := &OAuthLogin{owner: identityKey(call.Scope()),
 		config: oauth2.Config{
 			ClientID: clientID, ClientSecret: clientSecret,
 			Endpoint:    oauth2.Endpoint{AuthURL: authURL, TokenURL: tokenURL},
@@ -120,7 +124,15 @@ func (a Auth) BeginOAuthLogin() (*OAuthLogin, string, error) {
 }
 
 // Complete consumes the code and state from the host's registered callback.
-func (l *OAuthLogin) Complete(ctx context.Context, callback url.Values) (*OAuthSession, error) {
+func (l *OAuthLogin) Complete(call ClientContext, callback url.Values) (*OAuthSession, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, entryErr
+	}
+	if l.owner != "" && l.owner != identityKey(call.Scope()) {
+		return nil, facade.ErrAccessDenied
+	}
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.state == "" || len(callback["state"]) != 1 ||
@@ -142,11 +154,12 @@ func (l *OAuthLogin) Complete(ctx context.Context, callback url.Values) (*OAuthS
 	if err != nil {
 		return nil, oauthSessionError(ctx, "omnisdk: OAuth code exchange failed")
 	}
-	return &OAuthSession{config: l.config, token: token, useNativeClient: l.useNativeClient}, nil
+	return &OAuthSession{owner: identityKey(call.Scope()), config: l.config, token: token, useNativeClient: l.useNativeClient}, nil
 }
 
 // OAuthSession holds OAuth tokens in memory for one host session.
 type OAuthSession struct {
+	owner           string
 	mu              sync.Mutex
 	config          oauth2.Config
 	token           *oauth2.Token
@@ -154,7 +167,15 @@ type OAuthSession struct {
 }
 
 // Auth returns bearer credentials for an Omni operation, refreshing as needed.
-func (s *OAuthSession) Auth(ctx context.Context) (Auth, error) {
+func (s *OAuthSession) Auth(call ClientContext) (Auth, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return Auth{}, entryErr
+	}
+	if s.owner != "" && s.owner != identityKey(call.Scope()) {
+		return Auth{}, facade.ErrAccessDenied
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.token == nil {
@@ -252,5 +273,5 @@ func (t oauthLoginTransport) RoundTrip(request *http.Request) (*http.Response, e
 	if err := facade.CheckTransport(request.Context(), "transport/http/"+request.URL.Host, request.Method); err != nil {
 		return nil, err
 	}
-	return t.base.RoundTrip(request)
+	return httpx.AdmittedTransport(t.base).RoundTrip(request)
 }

@@ -39,7 +39,7 @@ func TestLedgerReaderColumnTypesWithoutState(t *testing.T) {
 
 func TestLedgerReadDoesNotCreateState(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "absent")
-	rows, err := (ledgerWAL{collection: "demo", state: root}).Read(context.Background())
+	rows, err := (ledgerWAL{collection: "demo", state: root}).Read(testClient(context.Background()))
 	if err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
@@ -78,7 +78,7 @@ func TestLedgerReadScopePendingAndOmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := (ledgerWAL{collection: "demo", state: root}).Read(ctx)
+	rows, err := (ledgerWAL{collection: "demo", state: root}).Read(testClient(ctx))
 	if err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}

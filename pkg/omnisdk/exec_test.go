@@ -21,7 +21,7 @@ func TestExecRunsOnlyNamedMethodAndRejectsMissingInputs(t *testing.T) {
 	}))
 	defer server.Close()
 	address := "stackql_unstable_widgets.things.widgets"
-	signature, err := omnisdk.DescribeMethod(authRegistry, address, "find")
+	signature, err := omnisdk.DescribeMethod(testClient(nil), authRegistry, address, "find")
 	if err != nil || signature.Method() != "find" {
 		t.Fatalf("signature=%v err=%v", signature, err)
 	}
@@ -42,7 +42,7 @@ func TestExecRunsOnlyNamedMethodAndRejectsMissingInputs(t *testing.T) {
 			}
 			continue
 		}
-		plan, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{Endpoint: server.URL})
+		plan, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{Endpoint: server.URL})
 		if scenario.wantError {
 			if err == nil {
 				t.Errorf("accepted invalid EXEC %q", scenario.method)
@@ -52,7 +52,7 @@ func TestExecRunsOnlyNamedMethodAndRejectsMissingInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := plan.Open(context.Background())
+		rows, err := plan.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}

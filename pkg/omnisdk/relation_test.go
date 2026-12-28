@@ -65,18 +65,18 @@ func TestRelationHandlesResolveAndBindDependentReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": source, "d": detail})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": source, "d": detail})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery("not-a-registry", res.Graph(), omnisdk.Args{Params: res.Params(), Relations: map[string]omnisdk.Relation{source.Address(): source, detail.Address(): detail}})
+	p, err := omnisdk.NewGraphQuery(testClient(nil), "not-a-registry", res.Graph(), omnisdk.Args{Params: res.Params(), Relations: map[string]omnisdk.Relation{source.Address(): source, detail.Address(): detail}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if opened.Load() != 0 {
 		t.Fatal("planning performed IO")
 	}
-	rows, err := p.Open(context.Background())
+	rows, err := p.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,11 +114,11 @@ func TestRelationHandlesPreserveErrorsAndRejectMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := omnisdk.Args{Relations: map[string]omnisdk.Relation{relation.Address(): relation}}
-	p, err := omnisdk.NewGraphQuery("", g, args)
+	p, err := omnisdk.NewGraphQuery(testClient(nil), "", g, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := p.Open(context.Background())
+	rows, err := p.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestRelationHandlesPreserveErrorsAndRejectMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = omnisdk.NewGraphQuery("", g, args); err == nil {
+	if _, err = omnisdk.NewGraphQuery(testClient(nil), "", g, args); err == nil {
 		t.Fatal("mutation accepted for a read handle")
 	}
 }
@@ -161,20 +161,20 @@ func TestRelationHandlesRequireInputsAndHonorCanceledOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = omnisdk.NewGraphQuery("", g, args); err == nil {
+	if _, err = omnisdk.NewGraphQuery(testClient(nil), "", g, args); err == nil {
 		t.Fatal("missing required input accepted")
 	}
 	g, err = omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("r", relation.Address(), map[string]string{"account": "explicit"})}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery("", g, args)
+	p, err := omnisdk.NewGraphQuery(testClient(nil), "", g, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -203,15 +203,15 @@ func TestRelationReadProjectsConstantsAfterFiltering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": relation})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": relation})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery("", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), "", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,15 +250,15 @@ func TestRelationLeftAntiJoinPreservesUnmatchedSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"l": left, "r": right})
+			resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"l": left, "r": right})
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.NewGraphQuery("", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{left.Address(): left, right.Address(): right}})
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), "", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{left.Address(): left, right.Address(): right}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -317,15 +317,15 @@ func TestBoundInboxInputIsNotWiredAgainWhenAnotherInputIsMissing(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": source, "d": detail})
+				res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": source, "d": detail})
 				if err != nil {
 					t.Fatal(err)
 				}
-				plan, err := omnisdk.NewGraphQuery("unused", res.Graph(), omnisdk.Args{Params: res.Params(), Relations: map[string]omnisdk.Relation{source.Address(): source, detail.Address(): detail}})
+				plan, err := omnisdk.NewGraphQuery(testClient(nil), "unused", res.Graph(), omnisdk.Args{Params: res.Params(), Relations: map[string]omnisdk.Relation{source.Address(): source, detail.Address(): detail}})
 				if err != nil {
 					t.Fatal(err)
 				}
-				rows, err := plan.Open(context.Background())
+				rows, err := plan.Open(testClient(context.Background()))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -363,15 +363,15 @@ func TestPostgresRelationReadReturnsNativeLiteralValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": relation})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": relation})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery("", resolved.Graph(), omnisdk.Args{Dialect: sqlfn.Postgres, Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), "", resolved.Graph(), omnisdk.Args{Dialect: sqlfn.Postgres, Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,15 +398,15 @@ func TestPostgresRelationFiltersWithColumnExpression(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": relation})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": relation})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery("", resolved.Graph(), omnisdk.Args{Dialect: sqlfn.Postgres, Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), "", resolved.Graph(), omnisdk.Args{Dialect: sqlfn.Postgres, Params: resolved.Params(), Relations: map[string]omnisdk.Relation{relation.Address(): relation}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,11 +447,11 @@ func TestKeyedLeftJoinPartitionsPreserveDuplicatesAndUnmatchedRows(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"p": left, "c": right})
+		resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"p": left, "c": right})
 		if err != nil {
 			t.Fatal(err)
 		}
-		planned, err := omnisdk.NewGraphQuery("unused", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{left.Address(): left, right.Address(): right}})
+		planned, err := omnisdk.NewGraphQuery(testClient(nil), "unused", resolved.Graph(), omnisdk.Args{Params: resolved.Params(), Relations: map[string]omnisdk.Relation{left.Address(): left, right.Address(): right}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -536,11 +536,11 @@ func TestResolveCostsJoinsAndDefersCrossInput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"x": cross, "s": small, "l": large})
+			resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"x": cross, "s": small, "l": large})
 			if err != nil {
 				t.Fatal(err)
 			}
-			planned, err := omnisdk.NewGraphQuery("unused", resolved.Graph(), omnisdk.Args{
+			planned, err := omnisdk.NewGraphQuery(testClient(nil), "unused", resolved.Graph(), omnisdk.Args{
 				Relations: map[string]omnisdk.Relation{cross.Address(): cross, small.Address(): small, large.Address(): large},
 			})
 			if err != nil {
@@ -581,7 +581,7 @@ func inSubquery(ctx context.Context, t *testing.T, values []any, tuning omnisdk.
 	if err != nil {
 		t.Fatal(err)
 	}
-	widgets, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_widgets.things.widgets")
+	widgets, err := omnisdk.DescribeTable(testClient(nil), authRegistry, "stackql_unstable_widgets.things.widgets")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,17 +593,17 @@ func inSubquery(ctx context.Context, t *testing.T, values []any, tuning omnisdk.
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"s": subquery, "w": widgets})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"s": subquery, "w": widgets})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning,
+	p, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning,
 		Relations: map[string]omnisdk.Relation{subquery.Address(): subquery}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
-	open, err := p.Open(ctx)
+	open, err := p.Open(testClient(ctx))
 	if err == nil {
 		for open.Next() {
 			got = append(got, fmt.Sprint(open.Row()["id"]))

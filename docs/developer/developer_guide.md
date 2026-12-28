@@ -1,5 +1,7 @@
 # Developer guide
 
+The Go examples use a [client context](access_management.md#library-use) named `call`.
+
 Repository invariants — the rules that hold across the codebase — are in
 [invariants.md](invariants.md). Read those before changing code.
 
@@ -357,7 +359,7 @@ is stubbed out; the mock rejects an unauthenticated call exactly as the provider
 **For a consumer (e.g. stackql), this is a field, not a flag.** The CLI only passes it through:
 
 ```go
-omnisdk.New("omni.storage.buckets.list", omnisdk.Args{
+omnisdk.New(call, "omni.storage.buckets.list", omnisdk.Args{
     Params:   map[string]string{"region": "us-east-1", "google_org": orgID},
     Endpoint: mockBaseURL, // or the per-service JSON object, as a string
 })

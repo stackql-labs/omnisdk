@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/stackql-labs/omnisdk/internal/system_g/facade"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ type AzureDeviceCode struct {
 
 // AzureDeviceLogin holds a single pending Entra login.
 type AzureDeviceLogin struct {
+	owner  string
 	mu     sync.Mutex
 	config oauth2.Config
 	device *oauth2.DeviceAuthResponse
@@ -34,7 +36,12 @@ var azureTenantSegment = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
 
 // BeginAzureDeviceLogin starts public-client authorization for the requested scopes.
 // If omitted, the scope targets Azure Resource Manager.
-func (a Auth) BeginAzureDeviceLogin(ctx context.Context) (*AzureDeviceLogin, DevicePrompt, error) {
+func (a Auth) BeginAzureDeviceLogin(call ClientContext) (*AzureDeviceLogin, DevicePrompt, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, DevicePrompt{}, entryErr
+	}
+
 	clientID, err := secret.Require("Azure public client ID", secret.Literal(a.ClientID), secret.Env(orStr(a.ClientIDEnvVar, "AZURE_CLIENT_ID"))).Resolve()
 	if err != nil {
 		return nil, DevicePrompt{}, err
@@ -106,12 +113,20 @@ func (a Auth) BeginAzureDeviceLogin(ctx context.Context) (*AzureDeviceLogin, Dev
 	if _, err := resolveOAuthURL("verification URL", device.VerificationURI, ""); err != nil {
 		return nil, DevicePrompt{}, err
 	}
-	login := &AzureDeviceLogin{config: config, device: &device}
+	login := &AzureDeviceLogin{owner: identityKey(call.Scope()), config: config, device: &device}
 	return login, DevicePrompt{VerificationURI: device.VerificationURI, UserCode: device.UserCode, ExpiresAt: device.Expiry}, nil
 }
 
 // Complete waits for the device sign-in and returns the in-memory OAuth session.
-func (l *AzureDeviceLogin) Complete(ctx context.Context) (*OAuthSession, error) {
+func (l *AzureDeviceLogin) Complete(call ClientContext) (*OAuthSession, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, entryErr
+	}
+	if l.owner != "" && l.owner != identityKey(call.Scope()) {
+		return nil, facade.ErrAccessDenied
+	}
+
 	l.mu.Lock()
 	device := l.device
 	l.device = nil
@@ -127,5 +142,5 @@ func (l *AzureDeviceLogin) Complete(ctx context.Context) (*OAuthSession, error) 
 	if err != nil {
 		return nil, oauthSessionError(ctx, "omnisdk: Azure device sign-in failed or expired")
 	}
-	return &OAuthSession{config: l.config, token: token, useNativeClient: true}, nil
+	return &OAuthSession{owner: identityKey(call.Scope()), config: l.config, token: token, useNativeClient: true}, nil
 }

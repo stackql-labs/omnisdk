@@ -82,7 +82,18 @@ func NewLedger(collection, stateDir, runID string) WALConfig {
 //
 // It is the one entry point: the older constructors are each one kind of statement under one WAL
 // configuration. WAL configuration is w's alone, so args.Journal must be unset.
-func Prepare(registry string, s Statement, w WALConfig, args Args) (Plan, error) {
+func Prepare(call ClientContext, registry string, s Statement, w WALConfig, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkState(call, w); err != nil {
+		return nil, err
+	}
+	p, err := compilePrepare(call, registry, s, w, args)
+	return bindPlan(call, p, err)
+}
+func compilePrepare(call ClientContext, registry string, s Statement, w WALConfig, args Args) (Plan, error) {
 	if args.Journal != nil {
 		return nil, fmt.Errorf("omnisdk: Prepare takes its journal from WALConfig; leave Args.Journal unset")
 	}
@@ -95,7 +106,7 @@ func Prepare(registry string, s Statement, w WALConfig, args Args) (Plan, error)
 	case sqlStatement:
 		// IAC-specific policy does not enable rollback for ordinary SQL.
 		args.IACRollback = false
-		res, err := ResolveIn(st.q, st.tables, args.Dialect)
+		res, _, err := ResolveWithBudget(call, st.q, st.tables, args.Dialect, args.SQLPlanning)
 		if err != nil {
 			return nil, err
 		}
@@ -133,14 +144,14 @@ func Prepare(registry string, s Statement, w WALConfig, args Args) (Plan, error)
 func prepareGraph(registry string, st graphStatement, w WALConfig, args Args) (Plan, error) {
 	switch c := w.(type) {
 	case ledgerWAL:
-		return ConvergeGraph(registry, c.collection, c.state, c.runID, st.g, st.managed, args)
+		return compileConvergeGraph(registry, c.collection, c.state, c.runID, st.g, st.managed, args)
 	case journalWAL:
 		args.Journal = &Journal{State: c.state, RunID: c.runID}
 	}
 	if len(st.managed) > 0 {
 		return nil, fmt.Errorf("omnisdk: managed nodes need NewLedger: a ledger is what records them")
 	}
-	return NewGraphQuery(registry, st.g, args)
+	return compileNewGraphQuery(registry, st.g, args)
 }
 
 // checkWAL refuses a configuration missing any of its scope.

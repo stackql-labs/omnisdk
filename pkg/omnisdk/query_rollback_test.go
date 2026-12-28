@@ -44,7 +44,7 @@ func TestSQLTxnRollbackLocksOnlyMutationScope(t *testing.T) {
 		fmt.Fprint(w, `{"id":"w-1","size":"M"}`)
 	}))
 	defer server.Close()
-	write, err := omnisdk.DescribeMutation(authRegistry, widgets, "insert")
+	write, err := omnisdk.DescribeMutation(testClient(nil), authRegistry, widgets, "insert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestSQLTxnRollbackLocksOnlyMutationScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	statement := omnisdk.SQLStatement(sql, map[string]omnisdk.Table{"w": write}, omnisdk.NewManaged("widget", []string{"w"}, "id", "id"))
-	plan, err := omnisdk.Prepare(authRegistry, statement, omnisdk.NewLedger("query", state, "insert"), omnisdk.Args{Endpoint: server.URL, TxnRollback: true})
+	plan, err := omnisdk.Prepare(testClient(nil), authRegistry, statement, omnisdk.NewLedger("query", state, "insert"), omnisdk.Args{Endpoint: server.URL, TxnRollback: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestSQLTxnRollbackLocksOnlyMutationScope(t *testing.T) {
 		t.Fatal("query commit leaked lock:", err)
 	}
 	_ = after.Release(ctx)
-	if _, err := omnisdk.Prepare(authRegistry, omnisdk.SQLStatement(sql, map[string]omnisdk.Table{"w": write}), omnisdk.NoWAL(), omnisdk.Args{Endpoint: server.URL, TxnRollback: true}); err == nil {
+	if _, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.SQLStatement(sql, map[string]omnisdk.Table{"w": write}), omnisdk.NoWAL(), omnisdk.Args{Endpoint: server.URL, TxnRollback: true}); err == nil {
 		t.Fatal("unscoped rollback accepted")
 	}
 	if requests.Load() != 1 {
@@ -135,7 +135,7 @@ func TestRollbackPreventsAdornmentThroughUndo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.ConvergeGraph(authRegistry, "demo", state, "run", graph, []omnisdk.Managed{omnisdk.NewManaged("first", []string{"first"}, "id", "id"), omnisdk.NewManaged("failed", []string{"fail"}, "id", "id")}, omnisdk.Args{Endpoint: server.URL, IACRollback: mode == "iac", TxnRollback: mode == "query"})
+			plan, err := omnisdk.ConvergeGraph(testClient(nil), authRegistry, "demo", state, "run", graph, []omnisdk.Managed{omnisdk.NewManaged("first", []string{"first"}, "id", "id"), omnisdk.NewManaged("failed", []string{"fail"}, "id", "id")}, omnisdk.Args{Endpoint: server.URL, IACRollback: mode == "iac", TxnRollback: mode == "query"})
 			if err != nil {
 				t.Fatal(err)
 			}

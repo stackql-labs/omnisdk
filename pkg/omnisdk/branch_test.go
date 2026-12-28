@@ -53,11 +53,11 @@ func TestBranchGatesANode(t *testing.T) {
 	if g, err = omnisdk.WithBranch(g, br, omnisdk.NewGate("pick", "deep", "sub")); err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, g, omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

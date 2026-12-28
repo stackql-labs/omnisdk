@@ -1,5 +1,7 @@
 # Provider sessions, tenancy limits and secret stores
 
+The Go examples use a [client context](access_management.md#library-use) named `call`.
+
 A provider binding names one explicitly configured tenancy of a provider. Reuse the provider
 metadata while selecting credentials, request scope and limits through independent aliases:
 
@@ -83,9 +85,9 @@ client session, obtain execution Args from the same `ClientSession`.
 ```go
 store, err := secrets.New(secrets.Config{Path: secretFile})
 if err != nil { return err }
-session, err := omnisdk.NewClientSession(baseArgs, store)
+session, err := omnisdk.NewClientSession(call, baseArgs, store)
 if err != nil { return err }
-err = session.SetProvider("production", omnisdk.ProviderBinding{
+err = session.SetProvider(call, "production", omnisdk.ProviderBinding{
     Provider: "aws",
     Tenancy: "production-account",
     AuthSecret: "production/aws-auth",
@@ -93,11 +95,11 @@ err = session.SetProvider("production", omnisdk.ProviderBinding{
     Tuning: omnisdk.ProviderTuning{MaxConcurrent: 4},
 })
 if err != nil { return err }
-args, err := session.Snapshot(ctx, "production")
+args, err := session.Snapshot(call, "production")
 if err != nil { return err }
-plan, err := omnisdk.NewSelectFromCatalog(registry, "production.ec2.vpcs", args)
+plan, err := omnisdk.NewSelectFromCatalog(call, registry, "production.ec2.vpcs", args)
 if err != nil { return err }
-rows, err := plan.Open(ctx)
+rows, err := plan.Open(call)
 ```
 
 A stored auth value is a JSON-encoded `omnisdk.Auth` object. The store path and secret name are

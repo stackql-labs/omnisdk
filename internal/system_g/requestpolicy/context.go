@@ -46,10 +46,23 @@ type tenancy struct{ provider, name string }
 func WithTenancy(ctx context.Context, provider, name string) context.Context {
 	return context.WithValue(ctx, tenancyKey{}, tenancy{provider, name})
 }
+
+type domainKey struct{}
+
+func Domain(ctx context.Context, host string) string {
+	if d, ok := ctx.Value(domainKey{}).(string); ok && d != "" {
+		return d
+	}
+	if t, ok := ctx.Value(tenancyKey{}).(tenancy); ok {
+		return t.provider + "\x00" + t.name
+	}
+	return host
+}
 func ForProvider(ctx context.Context, provider string) context.Context {
 	if scope, ok := ctx.Value(tenancyKey{}).(tenancy); ok && (provider == scope.provider || provider == "stackql_unstable_"+scope.provider) {
 		provider = scope.provider + "\x00" + scope.name
 	}
+	ctx = context.WithValue(ctx, domainKey{}, provider)
 	if p, ok := ctx.Value(key{}).(facade.RequestPolicy); ok && provider != "" {
 		return p.ForProvider(ctx, provider)
 	}
@@ -57,6 +70,15 @@ func ForProvider(ctx context.Context, provider string) context.Context {
 }
 
 type destinationKey struct{}
+type requiredDestinationKey struct{}
+
+// RequireDestinations adds a call-wide constraint even for standalone token exchanges.
+func RequireDestinations(ctx context.Context, policy facade.CredentialDestinationPolicy) context.Context {
+	if policy == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, requiredDestinationKey{}, policy)
+}
 
 type destinations struct {
 	provider string
@@ -71,13 +93,14 @@ func WithCredentialDestinations(ctx context.Context, provider string, policy fac
 // HasCredentialDestinations reports whether requests on ctx are checked.
 func HasCredentialDestinations(ctx context.Context) bool {
 	d, _ := ctx.Value(destinationKey{}).(destinations)
-	return d.policy != nil
+	return d.policy != nil || ctx.Value(requiredDestinationKey{}) != nil
 }
 
 // CheckDestination refuses rawURL when the bound policy does not allow the provider's credentials there.
 func CheckDestination(ctx context.Context, rawURL string) error {
 	d, _ := ctx.Value(destinationKey{}).(destinations)
-	if d.policy == nil {
+	required, _ := ctx.Value(requiredDestinationKey{}).(facade.CredentialDestinationPolicy)
+	if d.policy == nil && required == nil {
 		return nil
 	}
 	u, err := url.Parse(rawURL)
@@ -86,8 +109,14 @@ func CheckDestination(ctx context.Context, rawURL string) error {
 		return &destinationError{provider: d.provider, cause: errors.New("invalid destination URL")}
 	}
 	origin := &url.URL{Scheme: strings.ToLower(u.Scheme), Host: strings.ToLower(u.Host)}
-	if err := d.policy.AllowDestination(d.provider, origin); err != nil {
-		return &destinationError{provider: d.provider, destination: origin.String(), cause: err}
+	for _, policy := range []facade.CredentialDestinationPolicy{required, d.policy} {
+		if policy == nil {
+			continue
+		}
+		target := *origin
+		if err := policy.AllowDestination(d.provider, &target); err != nil {
+			return &destinationError{provider: d.provider, destination: origin.String(), cause: err}
+		}
 	}
 	return nil
 }

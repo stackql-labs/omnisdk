@@ -47,11 +47,11 @@ components:
 			policy = &missingKeyPolicy{}
 			selectionPolicy = policy
 		}
-		plan, err := omnisdk.NewFromDoc(doc, "fixture", "items", omnisdk.Args{Endpoint: srv.URL, StrictResponseSelection: strict, ResponseSelectionErrors: selectionPolicy})
+		plan, err := omnisdk.NewFromDoc(testClient(nil), doc, "fixture", "items", omnisdk.Args{Endpoint: srv.URL, StrictResponseSelection: strict, ResponseSelectionErrors: selectionPolicy})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := plan.Open(context.Background())
+		rows, err := plan.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}

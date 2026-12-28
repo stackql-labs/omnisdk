@@ -29,6 +29,8 @@ func NewSemaphore(n int) facade.Limiter {
 	return semaphore{slots: make(chan struct{}, n)}
 }
 
+func (s semaphore) Capacity() int { return cap(s.slots) }
+
 func (s semaphore) Acquire(ctx context.Context) (facade.Token, error) {
 	select {
 	case s.slots <- struct{}{}:

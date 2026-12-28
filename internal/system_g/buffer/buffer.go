@@ -277,3 +277,27 @@ func (c *cursor) Close() error {
 	c.b.wake.Broadcast() // wake a blocked Append so it can observe all-readers-closed
 	return nil
 }
+
+// TryAppend publishes without waiting. A false result lets a caller return
+// scarce execution capacity before waiting in Append.
+func TryAppend(ctx context.Context, target facade.Buffer, rec facade.Record) (bool, error) {
+	b, ok := target.(*buffer)
+	if !ok {
+		return false, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if b.closed >= b.readers {
+		return false, ErrAllReadersClosed
+	}
+	if b.capacity > 0 && b.length-b.released >= b.capacity {
+		return false, nil
+	}
+	b.put(b.length, rec)
+	b.length++
+	b.wake.Broadcast()
+	return true, nil
+}

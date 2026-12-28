@@ -81,7 +81,7 @@ type recursivePlan struct {
 }
 
 func (p *recursivePlan) Seed(ctx context.Context) (facade.RecursiveRows, error) {
-	return p.seed.Open(ctx)
+	return p.seed.Open(clientOf(ctx))
 }
 
 func (p *recursivePlan) Step(ctx context.Context, input []Row) (facade.RecursiveRows, error) {
@@ -92,10 +92,15 @@ func (p *recursivePlan) Step(ctx context.Context, input []Row) (facade.Recursive
 	if plan == nil {
 		return nil, errors.New("omnisdk: recursive step returned a nil plan")
 	}
-	return plan.Open(ctx)
+	return plan.Open(clientOf(ctx))
 }
 
-func (p *recursivePlan) Open(ctx context.Context) (Rows, error) {
+func (p *recursivePlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -138,7 +143,12 @@ func (p *recursivePlan) WithQuery(options RecursiveQueryOptions, build func(Rela
 	return query, err
 }
 
-func (q *recursiveQuery) Open(ctx context.Context) (Rows, error) {
+func (q *recursiveQuery) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -153,7 +163,7 @@ func (q *recursiveQuery) Open(ctx context.Context) (Rows, error) {
 			return nil, run.err
 		}
 	}
-	rows, err := q.main.Open(context.WithValue(run.ctx, q, run))
+	rows, err := q.main.Open(clientOf(context.WithValue(run.ctx, q, run)))
 	if err != nil || rows == nil {
 		if err == nil {
 			err = errors.New("omnisdk: recursive main plan returned a nil cursor")

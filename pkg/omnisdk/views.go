@@ -7,7 +7,13 @@ import (
 
 // DocView returns the resource's declared SELECT view and dialect fallback.
 // It does not execute SQL or infer request scope.
-func DocView(dir, provider, service, resource string, opts ...stackqldoc.Option) (aot.View, bool, error) {
+func DocView(call ClientContext, dir, provider, service, resource string, opts ...stackqldoc.Option) (aot.View, bool, error) {
+	if err := validateCall(call); err != nil {
+		return nil, false, err
+	}
+	return lookupDocView(dir, provider, service, resource, opts...)
+}
+func lookupDocView(dir, provider, service, resource string, opts ...stackqldoc.Option) (aot.View, bool, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return nil, false, err

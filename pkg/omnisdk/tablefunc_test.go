@@ -36,19 +36,19 @@ func runFirewallsIn(t *testing.T, srv *httptest.Server, d sqlfn.Dialect, from []
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	tbl, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_fw.compute.firewalls")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), authRegistry, "stackql_unstable_fw.compute.firewalls")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.ResolveIn(q, map[string]omnisdk.Table{"f": tbl}, d)
+	res, err := omnisdk.ResolveIn(testClient(nil), q, map[string]omnisdk.Table{"f": tbl}, d)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Dialect: d})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Dialect: d})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,19 +142,19 @@ func TestTableFunctionHiddenColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tbl, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_fw.compute.firewalls")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), authRegistry, "stackql_unstable_fw.compute.firewalls")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"f": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"f": tbl})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

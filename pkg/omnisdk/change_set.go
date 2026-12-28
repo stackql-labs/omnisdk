@@ -42,12 +42,24 @@ type ResourceChange struct {
 
 // Preview reads the current ledger and provider state without dispatching
 // mutations or creating ledger and journal files.
-func Preview(ctx context.Context, registry string, desired Statement, wal WALConfig, args Args) (ChangeSet, error) {
+func Preview(call ClientContext, registry string, desired Statement, wal WALConfig, args Args) (ChangeSet, error) {
+	ctx, e := executionCall(call)
+	if e != nil {
+		return ChangeSet{}, e
+	}
+	args, e = configureCall(call, args)
+	if e != nil {
+		return ChangeSet{}, e
+	}
+	if e = checkState(call, wal); e != nil {
+		return ChangeSet{}, e
+	}
+
 	statement, ok := desired.(desiredStatement)
 	if !ok {
 		return ChangeSet{}, errors.New("omnisdk: preview requires desired state")
 	}
-	prepared, err := Prepare(registry, statement, wal, args)
+	prepared, err := compilePrepare(call, registry, statement, wal, args)
 	if err != nil {
 		return ChangeSet{}, err
 	}
@@ -82,7 +94,18 @@ func Preview(ctx context.Context, registry string, desired Statement, wal WALCon
 
 // ApplyChangeSet prepares an approved preview for execution. Open rechecks its
 // decisions under the collection lease before any provider mutation.
-func ApplyChangeSet(registry string, changeSet ChangeSet, wal WALConfig, args Args) (Plan, error) {
+func ApplyChangeSet(call ClientContext, registry string, changeSet ChangeSet, wal WALConfig, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	if err = checkState(call, wal); err != nil {
+		return nil, err
+	}
+	p, err := compileApplyChangeSet(call, registry, changeSet, wal, args)
+	return bindPlan(call, p, err)
+}
+func compileApplyChangeSet(call ClientContext, registry string, changeSet ChangeSet, wal WALConfig, args Args) (Plan, error) {
 	if changeSet.Version != 1 {
 		return nil, fmt.Errorf("omnisdk: unsupported change set version %d", changeSet.Version)
 	}
@@ -94,7 +117,7 @@ func ApplyChangeSet(registry string, changeSet ChangeSet, wal WALConfig, args Ar
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := Prepare(registry, DesiredState(resources), wal, args)
+	prepared, err := compilePrepare(call, registry, DesiredState(resources), wal, args)
 	if err != nil {
 		return nil, err
 	}
@@ -297,11 +320,11 @@ func (p *desiredPlan) previewResource(ctx context.Context, log facade.Ledger, r 
 	args := p.args
 	args.managed = run
 	args.ReadCache = nil
-	pl, err := NewGraphQuery(p.registry, g, args)
+	pl, err := compileNewGraphQuery(p.registry, g, args)
 	if err != nil {
 		return change, "", err
 	}
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(clientOf(ctx))
 	if err != nil {
 		return change, "", err
 	}

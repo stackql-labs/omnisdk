@@ -131,11 +131,11 @@ func TestLiveSubnetExampleUpdatesThenConverges(t *testing.T) {
 		if args.Params == nil {
 			args.Params = map[string]string{"region": "us-east-1"}
 		}
-		p, err := omnisdk.Prepare(registry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, id), args)
+		p, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, id), args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := p.Open(context.Background())
+		rows, err := p.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -160,12 +160,12 @@ func TestLiveSubnetExampleUpdatesThenConverges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replay, err := omnisdk.Prepare(registry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"}})
+	replay, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := len(seen)
-	if rows, err := replay.Open(context.Background()); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if rows, err := replay.Open(testClient(context.Background())); err == nil || !strings.Contains(err.Error(), "already exists") {
 		if rows != nil {
 			rows.Close()
 		}

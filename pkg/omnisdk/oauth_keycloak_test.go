@@ -24,7 +24,7 @@ func TestKeycloakOAuthSession(t *testing.T) {
 		ClientID: "omni", TokenURL: endpoint + "/token", Scopes: []string{"openid"},
 		AuthorizationURL: endpoint + "/auth",
 		RedirectURI:      redirect,
-	}).BeginOAuthLogin()
+	}).BeginOAuthLogin(testClient(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestKeycloakOAuthSession(t *testing.T) {
 	if err != nil || !strings.HasPrefix(location.String(), redirect+"?") {
 		t.Fatalf("login did not reach the callback (HTTP %d)", callback.StatusCode)
 	}
-	session, err := login.Complete(t.Context(), location.Query())
+	session, err := login.Complete(testClient(t.Context()), location.Query())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,18 +105,18 @@ func TestKeycloakOAuthSession(t *testing.T) {
 			t.Fatalf("Keycloak userinfo check failed (HTTP %d)", resp.StatusCode)
 		}
 	}
-	first, err := session.Auth(t.Context())
+	first, err := session.Auth(testClient(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	userInfo(first)
-	cached, err := session.Auth(t.Context())
+	cached, err := session.Auth(testClient(t.Context()))
 	if err != nil || cached.Credentials != first.Credentials {
 		t.Fatal("session did not deliver the cached access token")
 	}
 	// Expire the local token to exercise a real refresh without waiting for Keycloak's lifetime.
 	session.token.Expiry = time.Now().Add(-time.Second)
-	refreshed, err := session.Auth(t.Context())
+	refreshed, err := session.Auth(testClient(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}

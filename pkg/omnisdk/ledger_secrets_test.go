@@ -86,7 +86,7 @@ func TestConvergeGraphNeverRecordsTheBearerToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	pl, err := omnisdk.Prepare(corpus, omnisdk.GraphStatement(g, omnisdk.NewManaged("net", []string{"c"}, "name", "network")),
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.GraphStatement(g, omnisdk.NewManaged("net", []string{"c"}, "name", "network")),
 		omnisdk.NewLedger("demo", state, "r1"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)

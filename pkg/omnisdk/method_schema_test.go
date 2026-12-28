@@ -128,7 +128,7 @@ func fieldNamed(t *testing.T, fields []omnisdk.FieldDescription, name string) om
 func TestMethodSchemaJSONDepthPathAndRecursiveReferences(t *testing.T) {
 	root := schemaRegistry(t)
 	address := "stackql_unstable_demo.service.examples"
-	fields, err := omnisdk.DescribeMethodFields(root, address, "create", omnisdk.MethodSchemaOptions{})
+	fields, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "create", omnisdk.MethodSchemaOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestMethodSchemaJSONDepthPathAndRecursiveReferences(t *testing.T) {
 	if settings.Type != "object" || settings.Children != 2 || !settings.Truncated || len(settings.Properties) != 0 {
 		t.Fatal(settings)
 	}
-	methods, err := omnisdk.DocMethods(root, "stackql_unstable_demo", "service", "examples")
+	methods, err := omnisdk.DocMethods(testClient(nil), root, "stackql_unstable_demo", "service", "examples")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,14 +166,14 @@ func TestMethodSchemaJSONDepthPathAndRecursiveReferences(t *testing.T) {
 	if len(encoded) > 4096 {
 		t.Fatalf("shallow view unbounded: %d", len(encoded))
 	}
-	view, err := omnisdk.DescribeMethodFields(root, address, "create", omnisdk.MethodSchemaOptions{Path: "data__settings.children.value", Descriptions: true})
+	view, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "create", omnisdk.MethodSchemaOptions{Path: "data__settings.children.value", Descriptions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(view) != 1 || view[0].Type != "string" || view[0].Format != "hostname" || view[0].Description != "Node mode" || len(view[0].Enum) != 2 {
 		t.Fatal(view)
 	}
-	signature, err := omnisdk.DescribeMethod(root, address, "create")
+	signature, err := omnisdk.DescribeMethod(testClient(nil), root, address, "create")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,20 +209,20 @@ func TestMethodSchemaJSONDepthPathAndRecursiveReferences(t *testing.T) {
 			}
 		}
 	}
-	all, err := omnisdk.DescribeMethodFields(root, address, "create", omnisdk.MethodSchemaOptions{IncludeGlobal: true, ParamType: "input"})
+	all, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "create", omnisdk.MethodSchemaOptions{IncludeGlobal: true, ParamType: "input"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fieldNamed(t, all, "alt")
 	for _, options := range []omnisdk.MethodSchemaOptions{{Depth: -1}, {Depth: 33}, {Path: "data__settings.nope"}, {ParamType: "invalid"}} {
-		_, err := omnisdk.DescribeMethodFields(root, address, "create", options)
+		_, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "create", options)
 		if err == nil {
 			t.Fatalf("invalid or excessive view accepted: %+v", options)
 		}
 	}
 }
 func TestDocMethodsCarryOperationDescription(t *testing.T) {
-	methods, err := omnisdk.DocMethods(schemaRegistry(t), "stackql_unstable_demo", "service", "examples")
+	methods, err := omnisdk.DocMethods(testClient(nil), schemaRegistry(t), "stackql_unstable_demo", "service", "examples")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestDocMethodsCarryOperationDescription(t *testing.T) {
 func TestMethodSchemaXMLRequestAndTransformedRows(t *testing.T) {
 	root := schemaRegistry(t)
 	address := "stackql_unstable_demo.service.examples"
-	fields, err := omnisdk.DescribeMethodFields(root, address, "put", omnisdk.MethodSchemaOptions{Path: "data__LifecycleConfiguration.Rules", Depth: 3, Descriptions: true})
+	fields, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "put", omnisdk.MethodSchemaOptions{Path: "data__LifecycleConfiguration.Rules", Depth: 3, Descriptions: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +256,7 @@ func TestMethodSchemaXMLRequestAndTransformedRows(t *testing.T) {
 	if len(status.Enum) != 2 || status.Description != "Rule status" {
 		t.Fatal(status)
 	}
-	outputs, err := omnisdk.DescribeMethodFields(root, address, "get", omnisdk.MethodSchemaOptions{ParamType: "output"})
+	outputs, err := omnisdk.DescribeMethodFields(testClient(nil), root, address, "get", omnisdk.MethodSchemaOptions{ParamType: "output"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestMethodSchemaXMLRequestAndTransformedRows(t *testing.T) {
 }
 func TestMethodSchemaIssue39PublishedContracts(t *testing.T) {
 	requireCorpus(t)
-	defaultView, err := omnisdk.DescribeMethodFields(corpus, "stackql_unstable_google.compute.instances", "insert", omnisdk.MethodSchemaOptions{})
+	defaultView, err := omnisdk.DescribeMethodFields(testClient(nil), corpus, "stackql_unstable_google.compute.instances", "insert", omnisdk.MethodSchemaOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestMethodSchemaIssue39PublishedContracts(t *testing.T) {
 		{"stackql_unstable_google.compute.instances", "insert", "data__networkInterfaces", "array"},
 		{"stackql_unstable_aws.s3.bucket_lifecycle_configurations", "put_bucket_lifecycle_configuration", "data__LifecycleConfiguration", "object"},
 	} {
-		fields, err := omnisdk.DescribeMethodFields(corpus, tc.address, tc.method, omnisdk.MethodSchemaOptions{Path: tc.path})
+		fields, err := omnisdk.DescribeMethodFields(testClient(nil), corpus, tc.address, tc.method, omnisdk.MethodSchemaOptions{Path: tc.path})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,14 +298,14 @@ func TestMethodSchemaIssue39PublishedContracts(t *testing.T) {
 			t.Fatalf("%s %s: %v", tc.address, tc.path, fields)
 		}
 	}
-	inputs, err := omnisdk.DescribeMethodFields(corpus, "stackql_unstable_aws.s3.bucket_lifecycle_configurations", "get_bucket_lifecycle_configuration", omnisdk.MethodSchemaOptions{ParamType: "input"})
+	inputs, err := omnisdk.DescribeMethodFields(testClient(nil), corpus, "stackql_unstable_aws.s3.bucket_lifecycle_configurations", "get_bucket_lifecycle_configuration", omnisdk.MethodSchemaOptions{ParamType: "input"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !fieldNamed(t, inputs, "region").Required {
 		t.Fatal("published XML method lost required region scope")
 	}
-	_, err = omnisdk.DescribeMethodFields(corpus, "stackql_unstable_aws.s3.bucket_lifecycle_configurations", "get_bucket_lifecycle_configuration", omnisdk.MethodSchemaOptions{ParamType: "output"})
+	_, err = omnisdk.DescribeMethodFields(testClient(nil), corpus, "stackql_unstable_aws.s3.bucket_lifecycle_configurations", "get_bucket_lifecycle_configuration", omnisdk.MethodSchemaOptions{ParamType: "output"})
 	if err == nil || !strings.Contains(err.Error(), "self-referencing response envelope") {
 		t.Fatalf("malformed published schema not diagnosed: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestMethodSchemaRejectsExcessiveExpansion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(document), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := omnisdk.DescribeMethodFields(root, "stackql_unstable_demo.service.examples", "create", omnisdk.MethodSchemaOptions{Depth: 32, Path: "data__settings"})
+	_, err := omnisdk.DescribeMethodFields(testClient(nil), root, "stackql_unstable_demo.service.examples", "create", omnisdk.MethodSchemaOptions{Depth: 32, Path: "data__settings"})
 	if err == nil || !strings.Contains(err.Error(), "4096 nodes") {
 		t.Fatalf("unbounded recursive expansion accepted: %v", err)
 	}
@@ -335,7 +335,7 @@ func TestMethodSchemaXMLRowsAgreeWithExecutedTransform(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(root, graph, omnisdk.Args{Endpoint: server.URL})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), root, graph, omnisdk.Args{Endpoint: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestMethodSchemaRejectsRecursiveArrayPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "service.yaml"), []byte(document), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := omnisdk.DescribeMethodFields(root, "stackql_unstable_demo.service.examples", "create", omnisdk.MethodSchemaOptions{Path: "data__settings.value"})
+	_, err := omnisdk.DescribeMethodFields(testClient(nil), root, "stackql_unstable_demo.service.examples", "create", omnisdk.MethodSchemaOptions{Path: "data__settings.value"})
 	if err == nil || !strings.Contains(err.Error(), "recursive array items") {
 		t.Fatalf("recursive array traversal not bounded: %v", err)
 	}

@@ -50,14 +50,14 @@ func TestAzureWiringProgramRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("graph: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{
 		Endpoint: srv.URL,
 		Params:   map[string]string{"subscription_id": "sub"},
 	})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

@@ -54,13 +54,25 @@ type ParamSignature interface {
 }
 
 // DescribeTable reads what the documents under dir say about an address's reads.
-func DescribeTable(dir, address string, opts ...stackqldoc.Option) (Table, error) {
+func DescribeTable(call ClientContext, dir, address string, opts ...stackqldoc.Option) (Table, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDescribeTable(dir, address, opts...)
+}
+func lookupDescribeTable(dir, address string, opts ...stackqldoc.Option) (Table, error) {
 	return describeTable(dir, address, "select", opts...)
 }
 
 // DescribeMethod describes one explicitly named operation, including methods
 // that have no SQL verb mapping.
-func DescribeMethod(dir, address, method string, opts ...stackqldoc.Option) (MethodSignature, error) {
+func DescribeMethod(call ClientContext, dir, address, method string, opts ...stackqldoc.Option) (MethodSignature, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDescribeMethod(dir, address, method, opts...)
+}
+func lookupDescribeMethod(dir, address, method string, opts ...stackqldoc.Option) (MethodSignature, error) {
 	described, err := describeTable(dir, address, "exec", opts...)
 	if err != nil {
 		return nil, err
@@ -80,7 +92,13 @@ func DescribeMethod(dir, address, method string, opts ...stackqldoc.Option) (Met
 
 // DescribeMutation reads what the documents under dir say about an address's methods for a
 // mutating verb: "insert", "update", "replace" or "delete".
-func DescribeMutation(dir, address, verb string, opts ...stackqldoc.Option) (Table, error) {
+func DescribeMutation(call ClientContext, dir, address, verb string, opts ...stackqldoc.Option) (Table, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDescribeMutation(dir, address, verb, opts...)
+}
+func lookupDescribeMutation(dir, address, verb string, opts ...stackqldoc.Option) (Table, error) {
 	switch verb {
 	case "insert", "update", "delete", "replace":
 		return describeTable(dir, address, verb, opts...)
@@ -418,14 +436,19 @@ func (r resolution) Params() map[string]string { return r.params }
 // direction of an edge is the side that cannot run without it. Every other condition, and every
 // binding the row can also be checked against, is a filter on the returned rows. Anything that
 // cannot be placed is an error naming it, never a guess.
-func Resolve(q query.Unresolved, tables map[string]Table) (Resolution, error) {
-	return ResolveIn(q, tables, sqlfn.SQLite)
+func Resolve(call ClientContext, q query.Unresolved, tables map[string]Table) (Resolution, error) {
+	return ResolveIn(call, q, tables, sqlfn.SQLite)
 }
 
 // ResolveIn is Resolve for a query written in dialect d, which decides the columns of a table
 // function in its FROM clause.
-func ResolveIn(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect) (Resolution, error) {
-	r := resolver{dialect: d, tables: map[string]Table{}, params: map[string]string{}, nodeParams: map[string]map[string]string{},
+func ResolveIn(call ClientContext, q query.Unresolved, tables map[string]Table, d sqlfn.Dialect) (Resolution, error) {
+	res, _, err := ResolveWithBudget(call, q, tables, d, PlanningBudget{})
+	return res, err
+}
+
+func resolveAlternative(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect, choice *alternative) (Resolution, error) {
+	r := resolver{choice: choice, dialect: d, tables: map[string]Table{}, params: map[string]string{}, nodeParams: map[string]map[string]string{},
 		fanout: map[string]map[string][]string{}, wide: map[string][]string{}, arrivals: map[string][]arrival{}, retain: map[string][]string{},
 		computed: map[string][]SelectColumn{}, body: map[string]any{}, readBodies: map[string]map[string]any{},
 		outer: map[string][]query.Predicate{}, on: map[string][]query.Predicate{}, funcs: map[string]query.Call{}}
@@ -889,6 +912,7 @@ func columnsOf(t Table) []string {
 }
 
 type resolver struct {
+	choice     *alternative
 	selected   map[string]MethodSignature
 	empty      bool
 	dialect    sqlfn.Dialect
@@ -1280,6 +1304,14 @@ func (r *resolver) bindJoin(p query.Predicate) (bool, error) {
 		var ok bool
 		if to, from, ok = r.optionalEdge(l, rc); !ok {
 			return false, nil
+		}
+		if source, ok := r.tables[to.Qualifier()].(EquivalentScanTable); ok && r.choice != nil &&
+			r.mutating == "" && len(r.outer) == 0 && len(r.funcs) == 0 &&
+			hasColumn(source, to.Name()) && source.EquivalentScan(to.Name()) {
+			r.choice.canScan = true
+			if r.choice.scan {
+				return false, nil
+			}
 		}
 	}
 	if r.onTarget != "" && to.Qualifier() != r.onTarget {

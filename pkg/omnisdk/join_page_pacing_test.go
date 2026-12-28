@@ -96,13 +96,13 @@ func TestMultiJoinHeapShrinksBetweenPages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"d": driver, "m": mid, "l": leaf})
+			res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"d": driver, "m": mid, "l": leaf})
 			if err != nil {
 				t.Fatal(err)
 			}
 			pairsPerDriver := workload.middle * workload.leaves
 			pageOutput := pageRows * pairsPerDriver
-			plan, err := omnisdk.NewGraphQuery("unused", res.Graph(), omnisdk.Args{
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), "unused", res.Graph(), omnisdk.Args{
 				Relations: map[string]omnisdk.Relation{driver.Address(): driver, mid.Address(): mid, leaf.Address(): leaf},
 				// One simulated page may fill the pipeline before draining.
 				Tuning: omnisdk.Tuning{Parallelism: 8, RowsAhead: pageOutput, PagesAhead: 1},
@@ -110,7 +110,7 @@ func TestMultiJoinHeapShrinksBetweenPages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(ctx)
+			rows, err := plan.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}

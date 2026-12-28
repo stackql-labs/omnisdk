@@ -10,17 +10,17 @@ import (
 func TestRoleSourcesAreSessionScopedAndRotateWithAuth(t *testing.T) {
 	config := Auth{Type: "aws_assume_role", AccessKeyID: "base", SecretAccessKey: "secret", AssumeRole: &AWSAssumeRole{RoleARN: "arn:aws:iam::123456789012:role/example", STSRegion: "us-east-1"}}
 	base := Args{AuthByProvider: map[string]*Auth{"aws": &config}}
-	first, err := NewClientSession(base, nil)
+	first, err := NewClientSession(testClient(nil), base, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := NewClientSession(base, nil)
+	second, err := NewClientSession(testClient(nil), base, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := func(session ClientSession) facade.AWSCredentialSource {
 		t.Helper()
-		args, err := session.Snapshot(context.Background())
+		args, err := session.Snapshot(testClient(context.Background()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestRoleSourcesAreSessionScopedAndRotateWithAuth(t *testing.T) {
 	if original == source(second) {
 		t.Fatal("independent sessions must not share role credentials")
 	}
-	args, err := first.Snapshot(context.Background())
+	args, err := first.Snapshot(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

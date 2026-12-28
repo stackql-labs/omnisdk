@@ -95,11 +95,11 @@ func TestConcurrentHighVolumeJoins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"d": driver, "r": target})
+		res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"d": driver, "r": target})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := omnisdk.NewGraphQuery("unused", res.Graph(), omnisdk.Args{
+		p, err := omnisdk.NewGraphQuery(callerClient(nil, caller), "unused", res.Graph(), omnisdk.Args{
 			Caller: caller, RequireCaller: true,
 			Relations: map[string]omnisdk.Relation{driver.Address(): driver, target.Address(): target},
 			Tuning:    omnisdk.Tuning{Parallelism: 2, RowsAhead: 4, PagesAhead: 1},
@@ -109,6 +109,7 @@ func TestConcurrentHighVolumeJoins(t *testing.T) {
 		}
 		return p
 	}
+	var callers [sessions]authorization.Session
 	var allowed, denied [sessions]omnisdk.Plan
 	for i := range sessions {
 		owner := i % len(names)
@@ -120,6 +121,7 @@ func TestConcurrentHighVolumeJoins(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		callers[i] = caller
 		allowed[i] = makePlan(caller, private[owner])
 		denied[i] = makePlan(caller, private[(owner+1)%len(names)])
 	}
@@ -152,7 +154,7 @@ func TestConcurrentHighVolumeJoins(t *testing.T) {
 				t.Errorf("session %d: %s", i, fmt.Sprintf(format, args...))
 				cancel()
 			}
-			blocked, err := denied[i].Open(workerCtx)
+			blocked, err := denied[i].Open(callerClient(workerCtx, callers[i]))
 			if err == nil {
 				if blocked.Next() {
 					blocked.Close()
@@ -167,7 +169,7 @@ func TestConcurrentHighVolumeJoins(t *testing.T) {
 				return
 			}
 
-			rows, err := allowed[i].Open(workerCtx)
+			rows, err := allowed[i].Open(callerClient(workerCtx, callers[i]))
 			if err != nil {
 				fail("authorized join: %v", err)
 				return

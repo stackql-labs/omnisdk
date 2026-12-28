@@ -45,7 +45,7 @@ func TestLifecycleSelfReadWaitsAndCheckpointsHandle(t *testing.T) {
 	}))
 	defer srv.Close()
 	resource := omnisdk.NewResource("widget", "widgets", "things.widgets", []byte(`{"size":"S"}`), nil, nil, "", "", "id", "id", "")
-	pl, err := omnisdk.Prepare(registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestLifecycleDoesNotGuessSuccessOrRepeatCreate(t *testing.T) {
 			}))
 			defer srv.Close()
 			resource := omnisdk.NewResource("widget", "widgets", "things.widgets", []byte(`{"size":"S"}`), nil, nil, "", "", "id", "id", "")
-			pl, err := omnisdk.Prepare(registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", t.TempDir(), "create"), omnisdk.Args{Endpoint: srv.URL})
+			pl, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", t.TempDir(), "create"), omnisdk.Args{Endpoint: srv.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +108,7 @@ func TestBetaIaCPersistsOperationHandle(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	pl, err := omnisdk.Prepare(view, omnisdk.GraphStatement(graph, omnisdk.NewManaged("net", []string{"net"}, "targetLink", "network")), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), view, omnisdk.GraphStatement(graph, omnisdk.NewManaged("net", []string{"net"}, "targetLink", "network")), omnisdk.NewLedger("demo", state, "create"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestHostCompletionOwnsLifecycleWait(t *testing.T) {
 				}
 				return row, nil
 			})
-			pl, err := omnisdk.NewGraphQuery(registry, graph, args)
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), registry, graph, args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -171,13 +171,13 @@ func TestHostCompletionOwnsLifecycleWait(t *testing.T) {
 // missing.
 func TestDescribeMethodReportsWhyAMethodDoesNotResolve(t *testing.T) {
 	registry := updateWidgetBundle(t, "      config:\n        lifecycle:\n          state_derivation: self_read_returns_data\n          interval: 1ms\n          max_attempts: 0\n")
-	if _, err := omnisdk.DescribeMethod(registry, widgets, "find"); err != nil {
+	if _, err := omnisdk.DescribeMethod(testClient(nil), registry, widgets, "find"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.DescribeMethod(registry, widgets, "create"); err == nil || !strings.Contains(err.Error(), "widgets.create lifecycle: max_attempts must be positive") {
+	if _, err := omnisdk.DescribeMethod(testClient(nil), registry, widgets, "create"); err == nil || !strings.Contains(err.Error(), "widgets.create lifecycle: max_attempts must be positive") {
 		t.Errorf("create: err = %v, want the lifecycle error", err)
 	}
-	if _, err := omnisdk.DescribeMethod(registry, widgets, "missing"); err == nil || !strings.Contains(err.Error(), `declares no method "missing"`) {
+	if _, err := omnisdk.DescribeMethod(testClient(nil), registry, widgets, "missing"); err == nil || !strings.Contains(err.Error(), `declares no method "missing"`) {
 		t.Errorf("missing: err = %v", err)
 	}
 }

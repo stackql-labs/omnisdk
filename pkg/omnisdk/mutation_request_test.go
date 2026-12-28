@@ -57,7 +57,7 @@ components:
 		}
 	}
 	address := "stackql_unstable_demo.service.items"
-	table, err := omnisdk.DescribeMutation(root, address, "insert")
+	table, err := omnisdk.DescribeMutation(testClient(nil), root, address, "insert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,15 +91,15 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"i": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), unresolved, map[string]omnisdk.Table{"i": table})
 	if err != nil {
 		t.Fatal(err)
 	}
-	planned, err := omnisdk.NewGraphQuery(root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	planned, err := omnisdk.NewGraphQuery(testClient(nil), root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := planned.Open(context.Background())
+	rows, err := planned.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,11 +187,11 @@ components:
 		if err != nil {
 			t.Fatal(err)
 		}
-		table, err := omnisdk.DescribeMutation(root, address, verb)
+		table, err := omnisdk.DescribeMutation(testClient(nil), root, address, verb)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"p": table})
+		resolved, err := omnisdk.Resolve(testClient(nil), unresolved, map[string]omnisdk.Table{"p": table})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,11 +214,11 @@ components:
 		"exec":             exec("restart"),
 		"exec delete":      exec("delete"),
 	} {
-		planned, err := omnisdk.NewGraphQuery(root, graph, omnisdk.Args{Endpoint: server.URL})
+		planned, err := omnisdk.NewGraphQuery(testClient(nil), root, graph, omnisdk.Args{Endpoint: server.URL})
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		rows, err := planned.Open(context.Background())
+		rows, err := planned.Open(testClient(context.Background()))
 		if err == nil {
 			for rows.Next() {
 			}
@@ -275,7 +275,7 @@ components:
 			t.Fatal(err)
 		}
 	}
-	methods, err := omnisdk.DocMethods(root, "stackql_unstable_demo", "service", "purchases")
+	methods, err := omnisdk.DocMethods(testClient(nil), root, "stackql_unstable_demo", "service", "purchases")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ components:
 		t.Fatalf("methods = %+v", methods)
 	}
 	address := "stackql_unstable_demo.service.purchases"
-	table, err := omnisdk.DescribeMutation(root, address, "insert")
+	table, err := omnisdk.DescribeMutation(testClient(nil), root, address, "insert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,15 +313,15 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"p": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), unresolved, map[string]omnisdk.Table{"p": table})
 	if err != nil {
 		t.Fatal(err)
 	}
-	planned, err := omnisdk.NewGraphQuery(root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	planned, err := omnisdk.NewGraphQuery(testClient(nil), root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := planned.Open(context.Background())
+	rows, err := planned.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,19 +352,19 @@ func runMutation(t *testing.T, document, address, verb string, target query.Targ
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := omnisdk.DescribeMutation(root, address, verb)
+	table, err := omnisdk.DescribeMutation(testClient(nil), root, address, verb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(unresolved, map[string]omnisdk.Table{"t": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), unresolved, map[string]omnisdk.Table{"t": table})
 	if err != nil {
 		return nil, err
 	}
-	planned, err := omnisdk.NewGraphQuery(root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	planned, err := omnisdk.NewGraphQuery(testClient(nil), root, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 	if err != nil {
 		return nil, err
 	}
-	rows, err := planned.Open(context.Background())
+	rows, err := planned.Open(testClient(context.Background()))
 	if err != nil {
 		return nil, err
 	}

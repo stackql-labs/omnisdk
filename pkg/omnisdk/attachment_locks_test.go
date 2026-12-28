@@ -95,12 +95,12 @@ func TestConcurrentAttachmentsReleaseSubnetBeforeVMReadiness(t *testing.T) {
 				results <- err
 				return
 			}
-			p, err := ConvergeGraph("testdata/authreg", "demo", root, "run-"+key, graph, []Managed{NewManaged(key, []string{"attach"}, "id", "id")}, Args{Endpoint: server.URL})
+			p, err := ConvergeGraph(testClient(nil), "testdata/authreg", "demo", root, "run-"+key, graph, []Managed{NewManaged(key, []string{"attach"}, "id", "id")}, Args{Endpoint: server.URL})
 			if err != nil {
 				results <- err
 				return
 			}
-			rows, err := p.Open(ctx)
+			rows, err := p.Open(testClient(ctx))
 			if err != nil {
 				results <- err
 				return

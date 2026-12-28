@@ -89,7 +89,7 @@ func TestWorkloadFederationThroughPlan(t *testing.T) {
 				if source == "bitbucket" {
 					config.TokenEnvVar = ""
 				}
-				plan, err := omnisdk.NewSelectFromCatalog(authRegistry, "stackql_unstable_pager.things.things", omnisdk.Args{
+				plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), authRegistry, "stackql_unstable_pager.things.things", omnisdk.Args{
 					Endpoint: server.URL, AuthByProvider: map[string]*omnisdk.Auth{"pager": {ClientID: "entra-app", Federation: config}},
 					Tuning: omnisdk.Tuning{RetryTries: 1},
 				})
@@ -99,7 +99,7 @@ func TestWorkloadFederationThroughPlan(t *testing.T) {
 				if acquisitions.Load() != 0 || assertions.Load() != 0 {
 					t.Fatal("plan construction acquired credentials")
 				}
-				rows, err := plan.Open(t.Context())
+				rows, err := plan.Open(testClient(t.Context()))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -181,14 +181,14 @@ func TestKeycloakWorkloadFederation(t *testing.T) {
 				IssuerTokenURL: issuer + "/protocol/openid-connect/token", IssuerClientIDEnvVar: "OMNI_TEST_ISSUER_ID",
 				IssuerClientSecretEnvVar: "OMNI_TEST_ISSUER_SECRET", ExchangeURL: cloud.URL + "/exchange",
 				GoogleAudience: "//iam.googleapis.com/test-provider"}
-			plan, err := omnisdk.NewSelectFromCatalog(authRegistry, "stackql_unstable_pager.things.things", omnisdk.Args{
+			plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), authRegistry, "stackql_unstable_pager.things.things", omnisdk.Args{
 				Endpoint: cloud.URL, AuthByProvider: map[string]*omnisdk.Auth{"pager": {Federation: cfg}},
 				Tuning: omnisdk.Tuning{RetryTries: 1},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(t.Context())
+			rows, err := plan.Open(testClient(t.Context()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -233,7 +233,7 @@ func TestBitbucketFederationSignsS3Request(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("BITBUCKET_STEP_OIDC_TOKEN", "bitbucket-assertion")
-	plan, err := omnisdk.NewSelectFromCatalog("../docparse/stackqldoc/testdata", "stackql_unstable_aws.s3.buckets", omnisdk.Args{
+	plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), "../docparse/stackqldoc/testdata", "stackql_unstable_aws.s3.buckets", omnisdk.Args{
 		Endpoint: server.URL, Params: map[string]string{"region": "us-east-1"},
 		AuthByProvider: map[string]*omnisdk.Auth{"aws": {Federation: &omnisdk.FederationConfig{
 			Source: "bitbucket", Target: "aws", Region: "us-east-1", ExchangeURL: server.URL + "/sts",
@@ -244,7 +244,7 @@ func TestBitbucketFederationSignsS3Request(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(t.Context())
+	rows, err := plan.Open(testClient(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}

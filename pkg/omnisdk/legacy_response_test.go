@@ -40,16 +40,16 @@ components:
       sqlVerbs:
         select: [{$ref: '#/components/x-stackQL-resources/items/methods/list'}]
 `)
-	_, err := omnisdk.NewFromDoc(document, "fixture", "items", omnisdk.Args{Endpoint: server.URL})
+	_, err := omnisdk.NewFromDoc(testClient(nil), document, "fixture", "items", omnisdk.Args{Endpoint: server.URL})
 	var unsupported omnisdk.UnsupportedProgramError
 	if !errors.As(err, &unsupported) || calls.Load() != 0 {
 		t.Fatalf("strict fallback dispatched unsupported program: calls=%d err=%v", calls.Load(), err)
 	}
-	plan, err := omnisdk.NewFromDoc(document, "fixture", "items", omnisdk.Args{Endpoint: server.URL, LegacyResponseTransforms: true})
+	plan, err := omnisdk.NewFromDoc(testClient(nil), document, "fixture", "items", omnisdk.Args{Endpoint: server.URL, LegacyResponseTransforms: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
