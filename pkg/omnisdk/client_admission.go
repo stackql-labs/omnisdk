@@ -13,7 +13,7 @@ import (
 var ErrClientLimit = errors.New("omnisdk: client resource limit exceeded")
 
 type bucket struct {
-	worker                     bool
+	worker, statement          bool
 	kind, tenant, issuer, name string
 }
 type waiter struct {
@@ -48,13 +48,24 @@ func (w *waiter) Release() {
 // No partial allocation is held while a request waits.
 func (f *factory) schedule() {
 	l := f.options.Limits
+	now := time.Now()
+	if !f.wakeAt.IsZero() && !now.Before(f.wakeAt) {
+		f.wakeAt = time.Time{}
+		for domain, until := range f.next {
+			if !now.Before(until) {
+				delete(f.next, domain)
+			} else {
+				f.arm(until)
+			}
+		}
+	}
 	pending := f.waiting[:0]
 	for _, w := range f.waiting {
 		w.err = w.c.Err()
 		if w.err == nil {
 			w.err = w.ctx.Err()
 		}
-		if w.err == nil && w.d.Attempt && l.Requests > 0 && w.c.requests >= l.Requests {
+		if w.err == nil && w.d.Attempt && w.c.requestLimit > 0 && w.c.requests >= w.c.requestLimit {
 			w.err = ErrClientLimit
 		}
 		if w.err == nil {
@@ -70,6 +81,9 @@ func (f *factory) schedule() {
 					break
 				}
 			}
+			if w.d.Attempt && now.Before(f.next[w.d.Provider]) {
+				blocked = true
+			}
 			if blocked {
 				pending = append(pending, w)
 				continue
@@ -80,6 +94,9 @@ func (f *factory) schedule() {
 			f.bytes += w.d.Bytes
 			if w.d.Attempt {
 				w.c.requests++
+				if l.ProviderInterval > 0 {
+					f.deferDomain(w.d.Provider, time.Now().Add(l.ProviderInterval))
+				}
 			}
 			w.c.held.Add(1)
 
@@ -99,10 +116,13 @@ func (c *clientCall) Acquire(ctx context.Context, d Demand) (Reservation, error)
 		return nil, ErrClientLimit
 	}
 	w := &waiter{c: c, ctx: ctx, d: d, ready: make(chan struct{}), keys: map[bucket]int{
-		{worker: d.Worker, kind: "host"}:                                                           l.Host,
-		{worker: d.Worker, kind: "tenant", tenant: s.tenant}:                                       l.Tenant,
-		{worker: d.Worker, kind: "principal", tenant: s.tenant, issuer: s.issuer, name: s.subject}: l.Principal,
+		{statement: d.Statement, worker: d.Worker, kind: "host"}:                                                           l.Host,
+		{statement: d.Statement, worker: d.Worker, kind: "tenant", tenant: s.tenant}:                                       l.Tenant,
+		{statement: d.Statement, worker: d.Worker, kind: "principal", tenant: s.tenant, issuer: s.issuer, name: s.subject}: l.Principal,
 	}}
+	if d.Statement && (d.Worker || d.Attempt || d.Provider != "" || d.Retained) {
+		return nil, ErrClientLimit
+	}
 	if d.Retained {
 		if d.Worker || d.Attempt || d.Provider != "" || d.Bytes == 0 {
 			return nil, ErrClientLimit
@@ -110,7 +130,7 @@ func (c *clientCall) Acquire(ctx context.Context, d Demand) (Reservation, error)
 		w.keys = nil
 	}
 	if d.Provider != "" {
-		w.keys[bucket{worker: d.Worker, kind: "provider", name: d.Provider}] = l.Provider
+		w.keys[bucket{statement: d.Statement, worker: d.Worker, kind: "provider", name: d.Provider}] = l.Provider
 	}
 	f.mu.Lock()
 	f.waiting = append(f.waiting, w)
@@ -214,4 +234,38 @@ func limitWorkers(ctx context.Context, local facade.Limiter, n int) facade.Limit
 		return workerLimiter{local, c, n}
 	}
 	return local
+}
+
+// One timer per factory. Expire idle domains even if no further calls arrive.
+func (f *factory) arm(until time.Time) {
+	if !f.wakeAt.IsZero() && !until.Before(f.wakeAt) {
+		return
+	}
+	f.wakeAt = until
+	if f.wake == nil {
+		f.wake = time.AfterFunc(time.Until(until), func() { f.mu.Lock(); defer f.mu.Unlock(); f.schedule() })
+	} else {
+		f.wake.Reset(time.Until(until))
+	}
+}
+
+func (f *factory) deferDomain(domain string, until time.Time) {
+	if !until.After(f.next[domain]) {
+		return
+	}
+	if f.next == nil {
+		f.next = make(map[string]time.Time)
+	}
+	f.next[domain] = until
+	f.arm(until)
+}
+
+func (w *waiter) Backoff(delay time.Duration) {
+	if !w.d.Attempt || delay <= 0 {
+		return
+	}
+	f := w.c.f
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deferDomain(w.d.Provider, time.Now().Add(delay))
 }

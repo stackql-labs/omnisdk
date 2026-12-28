@@ -62,6 +62,7 @@ type CallBinding struct {
 	Providers                                                                   Args                  `json:"-"`
 }
 type Demand struct {
+	Statement bool
 	// Retained is a nonblocking byte charge held until the owning cursor releases its store.
 	Retained bool
 	Provider string
@@ -70,16 +71,22 @@ type Demand struct {
 	Attempt  bool
 }
 
-// ClientLimits coordinates a factory's active bind workers and transport
+// ClientLimits coordinates a factory's active statements, bind workers and transport
 // attempts in separate pools. Requests counts attempts per call. Bytes
 // accounts for encoded replay rows and index keys, not Go heap overhead.
 // Zero disables a threshold.
 type ClientLimits struct {
+	// ProviderInterval spaces attempt starts within each shared quota domain.
+	ProviderInterval                         time.Duration
 	Host, Tenant, Principal, Provider, Queue int
 	Requests, Bytes                          uint64
 	Timeout                                  time.Duration
 }
 type ClientOptions struct {
+	// LatchRoot shares collection leases across independent state directories.
+	// Empty retains the original in-ledger registry.
+	LatchRoot           string
+	Redaction           Redaction
 	Limits              ClientLimits
 	Validate            func(context.Context, CallScope) error
 	AuthorizeDelegation func(context.Context, CallScope) error
@@ -95,6 +102,9 @@ type factory struct {
 	active  map[bucket]int
 	bytes   uint64
 	waiting []*waiter
+	next    map[string]time.Time
+	wake    *time.Timer
+	wakeAt  time.Time
 }
 
 func NewClientContextFactory(o ClientOptions) ClientContextFactory {
@@ -126,14 +136,15 @@ func (s scope) PolicyRevision() string     { return s.policy }
 
 type clientCall struct {
 	context.Context
-	cancel   context.CancelFunc
-	f        *factory
-	s        scope
-	caller   authorization.Session
-	args     Args
-	requests uint64
-	once     sync.Once
-	held     sync.WaitGroup
+	cancel       context.CancelFunc
+	f            *factory
+	s            scope
+	caller       authorization.Session
+	args         Args
+	requests     uint64
+	requestLimit uint64
+	once         sync.Once
+	held         sync.WaitGroup
 }
 
 func (c *clientCall) Scope() CallScope                          { return c.s }
@@ -149,7 +160,7 @@ func (c *clientCall) Redaction() Redaction                      { return c.args.
 func (c *clientCall) Destinations() CredentialDestinationPolicy { return c.args.CredentialDestinations }
 func (c *clientCall) Budget() PlanningBudget {
 	l := c.f.options.Limits
-	return PlanningBudget{MaxRequests: l.Requests, MaxPeakBytes: l.Bytes}
+	return PlanningBudget{MaxRequests: c.requestLimit, MaxPeakBytes: l.Bytes}
 }
 func (c *clientCall) AllowState(s CallScope, path, collection string) error {
 	if p := c.f.options.Coordination; p != nil {
@@ -203,6 +214,12 @@ func (f *factory) NewCall(parent context.Context, b CallBinding, aliases ...stri
 		return nil, authorization.ErrDenied
 	}
 
+	if deadline, ok := b.Caller.(interface{ ExpiresAt() time.Time }); ok {
+		expiry := deadline.ExpiresAt()
+		if !expiry.IsZero() && (b.Expires.IsZero() || expiry.Before(b.Expires)) {
+			b.Expires = expiry
+		}
+	}
 	if !b.Expires.IsZero() && !time.Now().Before(b.Expires) {
 		return nil, authorization.ErrDenied
 	}
@@ -210,7 +227,7 @@ func (f *factory) NewCall(parent context.Context, b CallBinding, aliases ...stri
 		return nil, err
 	}
 	l := f.options.Limits
-	if l.Host < 0 || l.Tenant < 0 || l.Provider < 0 || l.Principal < 0 || l.Queue < 0 || l.Timeout < 0 {
+	if l.Host < 0 || l.Tenant < 0 || l.Provider < 0 || l.Principal < 0 || l.Queue < 0 || l.Timeout < 0 || l.ProviderInterval < 0 {
 		return nil, errors.New("invalid client limits")
 	}
 	claims, err := json.Marshal(b.ApprovedClaims)
@@ -258,6 +275,18 @@ func (f *factory) NewCall(parent context.Context, b CallBinding, aliases ...stri
 		}
 		a.ProviderAliases = m
 	}
+	if f.options.Redaction != nil {
+		a.Redaction = f.options.Redaction
+	}
+	if r, ok := b.Caller.(interface{ RequestLimit() uint64 }); ok && r.RequestLimit() > 0 && (l.Requests == 0 || r.RequestLimit() < l.Requests) {
+		l.Requests = r.RequestLimit()
+	}
+	if fields, ok := b.Caller.(interface{ ProtectedField(string) bool }); ok {
+		base := a.Redaction
+		a.Redaction = redactFunc(func(column string, credential bool) bool {
+			return credential || fields.ProtectedField(column) || (base != nil && base.Drop(column, credential))
+		})
+	}
 	deadline := b.Expires
 	if t := time.Now().Add(l.Timeout); l.Timeout > 0 && (deadline.IsZero() || t.Before(deadline)) {
 		deadline = t
@@ -272,7 +301,7 @@ func (f *factory) NewCall(parent context.Context, b CallBinding, aliases ...stri
 	} else {
 		ctx, cancel = context.WithDeadline(parent, deadline)
 	}
-	c := &clientCall{Context: ctx, cancel: cancel, f: f, s: s, caller: b.Caller, args: a}
+	c := &clientCall{requestLimit: l.Requests, Context: ctx, cancel: cancel, f: f, s: s, caller: b.Caller, args: a}
 	c.Observe(s, "open")
 	return c, nil
 }
@@ -402,3 +431,5 @@ func configureCall(c ClientContext, a Args) (Args, error) {
 	}
 	return a, nil
 }
+
+func (c *clientCall) LatchRoot() string { return c.f.options.LatchRoot }

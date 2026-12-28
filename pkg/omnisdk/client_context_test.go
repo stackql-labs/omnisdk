@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -214,10 +215,12 @@ func TestClientContextIdentity(t *testing.T) {
 func TestClientContextTransportBudget(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		t.Run(fmt.Sprint("retry=", retry), func(t *testing.T) {
+			start := time.Now()
 			var attempts atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := attempts.Add(1)
 				if retry && n == 1 {
+					w.Header().Set("Retry-After", "1")
 					http.Error(w, "busy", http.StatusServiceUnavailable)
 					return
 				}
@@ -248,6 +251,9 @@ func TestClientContextTransportBudget(t *testing.T) {
 			}
 			defer rows.Close()
 			for rows.Next() {
+			}
+			if retry && time.Since(start) < time.Second {
+				t.Fatal("Retry-After bypassed")
 			}
 			if attempts.Load() != 2 || !errors.Is(rows.Err(), sdk.ErrClientLimit) {
 				t.Fatalf("attempts %d, error %v", attempts.Load(), rows.Err())
@@ -428,4 +434,58 @@ func TestClientContextRecheckBeforeNextPage(t *testing.T) {
 	if hits.Load() != 1 || !errors.Is(rows.Err(), authorization.ErrDenied) {
 		t.Fatalf("hits %d, error %v", hits.Load(), rows.Err())
 	}
+}
+
+func TestClientContextProviderSpacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 60 * time.Millisecond
+		f := sdk.NewClientContextFactory(sdk.ClientOptions{TrustedLocal: true, Limits: sdk.ClientLimits{ProviderInterval: delay, Requests: 2}})
+		a, err := f.NewCall(t.Context(), fixtureBinding("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		b, err := f.NewCall(t.Context(), fixtureBinding("b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+		d := sdk.Demand{Provider: "shared", Attempt: true}
+		start := time.Now()
+		r, err := a.Acquire(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.(interface{ Backoff(time.Duration) }).Backoff(2 * delay)
+		r.Release()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		if v, e := b.Acquire(ctx, d); e == nil {
+			v.Release()
+			t.Fatal("bypassed backoff")
+		} else if !errors.Is(e, context.DeadlineExceeded) {
+			t.Fatal(e)
+		}
+		v, e := b.Acquire(t.Context(), sdk.Demand{Provider: "other", Attempt: true})
+		if e != nil {
+			t.Fatal(e)
+		}
+		v.Release()
+		v, e = b.Acquire(t.Context(), d)
+		if e != nil {
+			t.Fatal(e)
+		}
+		v.Release()
+		if time.Since(start) < 2*delay {
+			t.Fatal("backoff violated")
+		}
+		v, e = a.Acquire(t.Context(), d)
+		if e != nil {
+			t.Fatal(e)
+		}
+		v.Release()
+		if time.Since(start) < 3*delay {
+			t.Fatal("interval violated")
+		}
+	})
 }

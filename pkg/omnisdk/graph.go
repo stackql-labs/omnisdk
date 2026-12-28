@@ -1380,6 +1380,7 @@ func egress(g Graph, fns facade.FnRegistry, redact redactor) []facade.Transform 
 	if os := g.Outputs(); len(os) > 0 {
 		out = append(out, outputTransform{outputs: os, fns: fns})
 	}
+	redact.policy = projectionPolicy(g, redact)
 	out = append(out, unhide{}, redact)
 	// Where every node states its select list, those lists are the row: the inputs that seeded it
 	// are not columns the query asked for.
@@ -1641,4 +1642,34 @@ func functionSpec(name string, call query.Call, in []string, fns facade.FnRegist
 		}
 		return failedOp{fmt.Errorf("%s returned %T, not rows", call.Func(), v)}
 	}, bind.NewInnerFlatten()), false, facade.Permission{Resource: "function/" + call.Func(), Action: "execute"}), nil
+}
+
+// Follow dependencies through renames and functions before final disclosure.
+func projectionPolicy(g Graph, d redactor) Redaction {
+	policy := d.policy
+	if policy == nil {
+		policy = DefaultRedaction()
+	}
+	hidden := map[string]bool{}
+	blocked := func(name string) bool { return hidden[name] || policy.Drop(name, d.credentials[name]) }
+	for _, projection := range g.Projections() {
+		for _, col := range projection.Columns() {
+			for _, field := range fn.Fields(col.Expr().internal()) {
+				if blocked(field) {
+					hidden[col.Out()] = true
+				}
+			}
+		}
+	}
+	for _, out := range g.Outputs() {
+		for _, col := range exprColumns(out.Expr()) {
+			if blocked(col.Name()) {
+				hidden[out.Name()] = true
+			}
+		}
+	}
+	if len(hidden) == 0 {
+		return policy
+	}
+	return redactFunc(func(column string, credential bool) bool { return hidden[column] || policy.Drop(column, credential) })
 }

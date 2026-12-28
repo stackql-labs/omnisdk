@@ -19,6 +19,8 @@ import (
 
 // Config is host-owned configuration, never accepted from SQL or provider predicates.
 type Config struct {
+	Sandboxes map[string]Sandbox `json:"sandboxes"`
+
 	Type                   string               `json:"type"`
 	Tokens                 []BearerToken        `json:"tokens"`
 	ClientCAPEM            string               `json:"client_ca_pem"`
@@ -45,6 +47,7 @@ type BearerToken struct {
 // Manager receives explicit transport evidence. Remote calls cannot use OS identity.
 type Manager = facade.CallerManager
 type manager struct {
+	sandboxes       map[string]boundary
 	issuer          string
 	mode            string
 	tlsConfig       *tls.Config
@@ -90,11 +93,18 @@ func build(cfg Config, directory principal.Directory, verifier authentication.Au
 	if err != nil {
 		return nil, err
 	}
+	boundaries, err := compileSandboxes(cfg.Sandboxes)
+	if err != nil {
+		return nil, err
+	}
+	if len(boundaries) > 0 {
+		policy = restricted{policy, boundaries}
+	}
 	lifetime := time.Duration(cfg.MaxSessionSeconds) * time.Second
 	if lifetime == 0 {
 		lifetime = defaultSessionLifetime
 	}
-	return &manager{issuer: cfg.Issuer,
+	return &manager{sandboxes: boundaries, issuer: cfg.Issuer,
 		mode: cfg.Type, tlsConfig: transport, authenticator: verifier,
 		directory: directory, authorizer: policy, lifetime: lifetime, enforceDeadline: cfg.EnforceSessionDeadline,
 	}, nil
@@ -236,6 +246,16 @@ func (m *manager) Establish(ctx context.Context, evidence authentication.Evidenc
 	if err != nil {
 		cancel()
 		return nil, nil, nil, errors.New("caller identity resolution failed")
+	}
+	if name, marked := caller.Principal().Attributes()["sandbox"]; marked {
+		b, ok := m.sandboxes[name]
+		if !ok || !time.Now().Before(b.expires) {
+			cancel()
+			return nil, nil, nil, authorization.ErrDenied
+		}
+		bounded, stop := context.WithDeadline(execution, b.expires)
+		caller = restrictedCaller{caller, b}
+		return caller, caller.Context(bounded), func() { stop(); cancel() }, nil
 	}
 	return caller, caller.Context(execution), cancel, nil
 }

@@ -847,7 +847,11 @@ func holdWithTTL(ctx context.Context, state, name, runID string, ttl time.Durati
 	if len(footprint) > 0 {
 		keys = footprint[0]
 	}
-	l, err := lease.NewLeaser(log, time.Now).Acquire(ctx, name, keys, runID, ttl)
+	registry, err := latchRegistry(ctx, log)
+	if err != nil {
+		return nil, err
+	}
+	l, err := lease.NewLeaser(registry, time.Now).Acquire(ctx, name, keys, runID, ttl)
 	if errors.Is(err, facade.ErrLeaseHeld) {
 		// How runs are kept apart is not the caller's business; that another is running is.
 		return nil, fmt.Errorf("omnisdk: collection %q is busy with another run", name)
@@ -1133,4 +1137,13 @@ func (o diffOperator) Open(ctx context.Context) facade.Records {
 		}
 	}
 	return staticOp{rows: []map[string]any{row}}.Open(ctx)
+}
+
+func latchRegistry(ctx context.Context, fallback facade.Ledger) (facade.Ledger, error) {
+	if c := clientOf(ctx); c != nil {
+		if policy, ok := c.Policies().Coordination().(interface{ LatchRoot() string }); ok && policy.LatchRoot() != "" {
+			return ledger.NewFile(policy.LatchRoot())
+		}
+	}
+	return fallback, nil
 }

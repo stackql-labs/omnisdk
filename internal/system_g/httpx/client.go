@@ -279,6 +279,11 @@ func (a attemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	trace.Charge(ctx, 1, 0, 0)
 	resp, err := a.next.RoundTrip(req)
+	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+		if gate, ok := token.(interface{ Backoff(time.Duration) }); ok {
+			gate.Backoff(retryDelay(resp.Header.Get("Retry-After")))
+		}
+	}
 	if err != nil || resp == nil || resp.Body == nil {
 		token.Release()
 		return resp, err
@@ -296,4 +301,14 @@ type admittedBody struct {
 func (b *admittedBody) Close() error {
 	defer b.once.Do(b.token.Release)
 	return b.ReadCloser.Close()
+}
+
+func retryDelay(value string) time.Duration {
+	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if deadline, err := http.ParseTime(value); err == nil {
+		return time.Until(deadline)
+	}
+	return 0
 }

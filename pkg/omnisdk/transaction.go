@@ -802,7 +802,11 @@ func (s *TransactionSession) Resume(call ClientContext, config TransactionConfig
 	if err != nil {
 		return TransactionHandle{}, err
 	}
-	l, err := lease.NewLeaser(log, nil).Acquire(ctx, config.Collection, keys, "resume-"+rand.Text(), time.Duration(config.LeaseSeconds)*time.Second)
+	registry, err := latchRegistry(ctx, log)
+	if err != nil {
+		return TransactionHandle{}, err
+	}
+	l, err := lease.NewLeaser(registry, nil).Acquire(ctx, config.Collection, keys, "resume-"+rand.Text(), time.Duration(config.LeaseSeconds)*time.Second)
 	if err != nil {
 		return TransactionHandle{}, err
 	}
