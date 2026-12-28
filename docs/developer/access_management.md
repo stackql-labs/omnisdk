@@ -284,18 +284,19 @@ Unknown configuration fields, duplicate identities/principals/groups, undeclared
 missing credentials, and failed directory lookups are initialization errors. Configuration and policy
 are read anew on each CLI invocation. There is no directory/policy cache or background reload.
 
-## StackQL adapter
+## Host integration
 
-The companion StackQL change adds `internal/stackql/accessmanagement.NewDirectory`, returning the
-same `principal.Directory` against its configured SQL engine, and an explicit `InitializeSchema`
-administration function. It stores issuer-qualified identity bindings, principals, attributes,
-groups and membership in host-owned tables. Resolution uses one parameterized query and returns a
-fresh immutable snapshot. Omni imports no database driver or SQL implementation for this feature.
+Use `public/iam.New` with an `iam.Config` and a `principal.Directory`. The host supplies
+transport evidence and marks remote requests when calling `Establish`. Remote callers
+cannot use local OS authentication. Each successful call returns a session, a context
+and a cancellation function. Release the context after the last row has been consumed.
+The caller's own deadline still applies when session deadlines are disabled.
 
-This adapter does not by itself enable StackQL authentication. StackQL's transport-specific caller
-configuration, session propagation, policy administration and authorization of its non-Omni
-operations still need wiring before advertising protected StackQL entry points. Enabling the SDK
-session on only one execution path would not protect the application as a whole.
+Use `iam.NewExternal` for a transport with its own verifier. The verifier must validate
+the connection before returning an identity from the configured issuer. The host owns
+the directory backend and maps application operations to permissions. For example,
+stackql resolves directory membership for each statement and requires an explicit
+`execute` grant on `host/sql/read` for reads.
 
 ## Black-box verification
 

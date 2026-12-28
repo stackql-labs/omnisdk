@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -69,6 +70,13 @@ func NewBearer(issuer string, tokens []Token) (Authenticator, error) {
 	}), nil
 }
 
+type verifiedJWT struct {
+	principal.Identity
+	expires time.Time
+}
+
+func (i verifiedJWT) ExpiresAt() time.Time { return i.expires }
+
 // NewJWT requires an explicit algorithm allowlist, issuer, audience and verification key resolver.
 func NewJWT(issuer, audience string, algorithms []string, keys jwt.Keyfunc) (Authenticator, error) {
 	if issuer == "" || audience == "" || len(algorithms) == 0 || keys == nil {
@@ -86,7 +94,11 @@ func NewJWT(issuer, audience string, algorithms []string, keys jwt.Keyfunc) (Aut
 		if err != nil || !t.Valid {
 			return nil, errors.New("invalid JWT credential")
 		}
-		return principal.NewIdentity(issuer, claims.Subject)
+		id, err := principal.NewIdentity(issuer, claims.Subject)
+		if err != nil {
+			return nil, err
+		}
+		return verifiedJWT{id, claims.ExpiresAt.Time}, nil
 	}), nil
 }
 

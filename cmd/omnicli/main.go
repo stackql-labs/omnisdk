@@ -48,34 +48,23 @@ func main() {
 		}
 	}()
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		ctx, err := accessContext(cmd.Context(), accessPath, callerTokenEnv)
+		binding, err := accessBinding(cmd.Context(), accessPath, callerTokenEnv)
 		if err != nil {
 			return err
 		}
-		if accessPath != "" {
+		call, err = factory.NewCall(cmd.Context(), binding)
+		if err != nil {
+			return err
+		}
+		if binding.Caller != nil {
 			if showCredentials {
-				if err := authorization.Check(ctx, "credentials", "reveal"); err != nil {
+				if err := authorization.Check(call, "credentials", "reveal"); err != nil {
 					return err
 				}
 			}
-			if err := authorization.Check(ctx, "command/omnicli/"+cmd.Name(), "execute"); err != nil {
+			if err := authorization.Check(call, "command/omnicli/"+cmd.Name(), "execute"); err != nil {
 				return err
 			}
-		}
-		binding, err := omnisdk.LocalBinding()
-		if err != nil {
-			return err
-		}
-		if caller, ok := ctx.Value(sessionKey{}).(authorization.Session); ok {
-			binding.Caller = caller
-			binding.Subject = caller.Principal().ID()
-			binding.Issuer = "omnicli"
-			binding.Method = "directory"
-			binding.Tenant = binding.Subject
-		}
-		call, err = factory.NewCall(ctx, binding)
-		if err != nil {
-			return err
 		}
 		root.SetContext(call)
 		cmd.SetContext(call)
@@ -166,7 +155,7 @@ func main() {
 	root.AddCommand(&cobra.Command{
 		Use: "whoami", Short: "Show the authenticated caller's directory principal", Args: cobra.NoArgs,
 		RunE: withSinks(func(cmd *cobra.Command, w, _ io.Writer) error {
-			caller, err := currentCaller(cmd.Context())
+			caller, err := currentCaller(call)
 			if err != nil {
 				return err
 			}
@@ -175,7 +164,7 @@ func main() {
 	}, &cobra.Command{
 		Use: "groups", Short: "Show the authenticated caller's directory groups", Args: cobra.NoArgs,
 		RunE: withSinks(func(cmd *cobra.Command, w, _ io.Writer) error {
-			caller, err := currentCaller(cmd.Context())
+			caller, err := currentCaller(call)
 			if err != nil {
 				return err
 			}
