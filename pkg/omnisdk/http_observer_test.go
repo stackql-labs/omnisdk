@@ -48,11 +48,11 @@ func TestDocumentObserverExcludesCredentialExchange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(authRegistry, graph, args)
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +76,11 @@ func TestOAuthFailureRetainsTargetAndTypedCause(t *testing.T) {
 	}))
 	defer server.Close()
 	graph, _ := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewNode("n", "stackql_unstable_oauthp.things.items", nil)}, nil)
-	plan, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{Endpoint: server.URL, AuthByProvider: map[string]*omnisdk.Auth{"oauthp": {Type: "client_credentials", ClientID: "id", ClientSecret: "secret", TokenURL: server.URL + "/token"}}})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{Endpoint: server.URL, AuthByProvider: map[string]*omnisdk.Auth{"oauthp": {Type: "client_credentials", ClientID: "id", ClientSecret: "secret", TokenURL: server.URL + "/token"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

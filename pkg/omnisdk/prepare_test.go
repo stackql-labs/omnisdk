@@ -13,7 +13,7 @@ import (
 
 func drain(t *testing.T, pl omnisdk.Plan) []omnisdk.Row {
 	t.Helper()
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestPrepareGraphUnderLedgerConverges(t *testing.T) {
 		if g, err = omnisdk.WithBranch(g, br, gates...); err != nil {
 			t.Fatal(err)
 		}
-		pl, err := omnisdk.Prepare(authRegistry, omnisdk.GraphStatement(g, m), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: srv.URL})
+		pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.GraphStatement(g, m), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: srv.URL})
 		if err != nil {
 			t.Fatalf("prepare: %v", err)
 		}
@@ -69,7 +69,7 @@ func TestPrepareGraphUnderNoWALAndJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.GraphStatement(read), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.GraphStatement(read), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestPrepareGraphUnderNoWALAndJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err = omnisdk.Prepare(authRegistry, omnisdk.GraphStatement(write), omnisdk.NewJournal(state, "r1"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err = omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.GraphStatement(write), omnisdk.NewJournal(state, "r1"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestPrepareRefuses(t *testing.T) {
 		"desired without ledger": {omnisdk.DesiredState(res), omnisdk.NewJournal("/tmp/x", "r"), omnisdk.Args{}, "needs NewLedger"},
 		"managed without ledger": {omnisdk.GraphStatement(g, m), omnisdk.NoWAL(), omnisdk.Args{}, "need NewLedger"},
 	} {
-		if _, err := omnisdk.Prepare(authRegistry, c.s, c.w, c.args); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := omnisdk.Prepare(testClient(nil), authRegistry, c.s, c.w, c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err = %v, want one mentioning %q", name, err, c.want)
 		}
 	}
@@ -131,7 +131,7 @@ func TestPrepareSQLStatement(t *testing.T) {
 	srv := store.serve(t)
 	defer srv.Close()
 
-	read, err := omnisdk.DescribeTable(authRegistry, widgets)
+	read, err := omnisdk.DescribeTable(testClient(nil), authRegistry, widgets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestPrepareSQLStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.SQLStatement(q, map[string]omnisdk.Table{"w": read}), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.SQLStatement(q, map[string]omnisdk.Table{"w": read}), omnisdk.NoWAL(), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare select: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestPrepareSQLStatement(t *testing.T) {
 		t.Errorf("rows = %v, want the one widget's size", rows)
 	}
 
-	write, err := omnisdk.DescribeMutation(authRegistry, widgets, "insert")
+	write, err := omnisdk.DescribeMutation(testClient(nil), authRegistry, widgets, "insert")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPrepareSQLStatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := t.TempDir()
-	pl, err = omnisdk.Prepare(authRegistry, omnisdk.SQLStatement(ins, map[string]omnisdk.Table{"w": write}), omnisdk.NewJournal(state, "r1"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err = omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.SQLStatement(ins, map[string]omnisdk.Table{"w": write}), omnisdk.NewJournal(state, "r1"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("prepare insert: %v", err)
 	}

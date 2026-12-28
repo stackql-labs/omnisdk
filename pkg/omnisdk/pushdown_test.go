@@ -80,7 +80,7 @@ func runUsersQuery(t *testing.T, where []query.Predicate) (url.Values, []string)
 	defer srv.Close()
 
 	const users = "stackql_unstable_entra_id.users.users"
-	tbl, err := omnisdk.DescribeTable(corpus, users)
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, users)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,12 +92,12 @@ func runUsersQuery(t *testing.T, where []query.Predicate) (url.Values, []string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.Prepare(corpus, omnisdk.SQLStatement(q, map[string]omnisdk.Table{"u": tbl}), omnisdk.NoWAL(),
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.SQLStatement(q, map[string]omnisdk.Table{"u": tbl}), omnisdk.NoWAL(),
 		omnisdk.Args{Endpoint: srv.URL, Tuning: omnisdk.Tuning{Limit: 5}})
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

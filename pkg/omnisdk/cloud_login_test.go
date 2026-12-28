@@ -63,17 +63,17 @@ func TestAzureDeviceLoginAndRefresh(t *testing.T) {
 		AzureDeviceCode: &omnisdk.AzureDeviceCode{DeviceAuthorizationURL: server.URL + "/devicecode"},
 		TokenURL:        server.URL + "/token",
 	}
-	login, prompt, err := config.BeginAzureDeviceLogin(ctx)
+	login, prompt, err := config.BeginAzureDeviceLogin(testClient(ctx))
 	if err != nil || prompt.UserCode != "TEST" || prompt.VerificationURI != "https://microsoft.com/devicelogin" {
 		t.Fatalf("invalid Azure device prompt: %+v, %v", prompt, err)
 	}
-	session, err := login.Complete(ctx)
+	session, err := login.Complete(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
 	for range 2 {
-		bearer, err := session.Auth(ctx)
+		bearer, err := session.Auth(testClient(ctx))
 		if err != nil || bearer.Type != "bearer" || bearer.Credentials != "renewed" {
 			t.Fatalf("Azure session did not return a refreshed bearer credential: %v", err)
 		}
@@ -108,7 +108,7 @@ func TestGoogleDesktopLoginAuthorizesRegistryQuery(t *testing.T) {
 		Type: "google_sso", ClientID: "desktop", ClientSecret: "desktop-client-secret",
 		TokenURL: server.URL + "/token", RedirectURI: "http://127.0.0.1:8765/callback",
 	}
-	login, raw, err := config.BeginOAuthLogin()
+	login, raw, err := config.BeginOAuthLogin(testClient(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,12 +121,12 @@ func TestGoogleDesktopLoginAuthorizesRegistryQuery(t *testing.T) {
 		params.Get("access_type") != "offline" || params.Get("prompt") != "consent" || params.Get("code_challenge_method") != "S256" {
 		t.Fatalf("unexpected Google authorization URL: %s", raw)
 	}
-	session, err := login.Complete(ctx, url.Values{"state": {params.Get("state")}, "code": {"authorization-code"}})
+	session, err := login.Complete(testClient(ctx), url.Values{"state": {params.Get("state")}, "code": {"authorization-code"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	bearer, err := session.Auth(ctx)
+	bearer, err := session.Auth(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}

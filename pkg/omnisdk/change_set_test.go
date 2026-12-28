@@ -24,7 +24,7 @@ func TestIaCChangeSet(t *testing.T) {
 	}
 	preview := func(resources []omnisdk.ManagedResource) omnisdk.ChangeSet {
 		t.Helper()
-		set, err := omnisdk.Preview(ctx, authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("widgets", state, "preview"), args)
+		set, err := omnisdk.Preview(testClient(ctx), authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("widgets", state, "preview"), args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,11 +47,11 @@ func TestIaCChangeSet(t *testing.T) {
 	}
 	apply := func(set omnisdk.ChangeSet, name string) (omnisdk.Rows, error) {
 		t.Helper()
-		p, err := omnisdk.ApplyChangeSet(authRegistry, set, omnisdk.NewLedger("widgets", state, name), args)
+		p, err := omnisdk.ApplyChangeSet(testClient(nil), authRegistry, set, omnisdk.NewLedger("widgets", state, name), args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return p.Open(ctx)
+		return p.Open(testClient(ctx))
 	}
 	rows, err := apply(roundtrip, "apply")
 	if err != nil {
@@ -113,7 +113,7 @@ func TestIaCChangeSetDefersNewDependencyIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	wal := omnisdk.NewLedger("widgets", state, "apply")
-	set, err := omnisdk.Preview(ctx, authRegistry, omnisdk.DesiredState(resources), wal, args)
+	set, err := omnisdk.Preview(testClient(ctx), authRegistry, omnisdk.DesiredState(resources), wal, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,11 +123,11 @@ func TestIaCChangeSetDefersNewDependencyIdentity(t *testing.T) {
 	if calls := store.took(); len(calls) != 0 {
 		t.Fatalf("preview requests=%v", calls)
 	}
-	p, err := omnisdk.ApplyChangeSet(authRegistry, set, wal, args)
+	p, err := omnisdk.ApplyChangeSet(testClient(nil), authRegistry, set, wal, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := p.Open(ctx)
+	rows, err := p.Open(testClient(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestIaCChangeSetDefersNewDependencyIdentity(t *testing.T) {
 		t.Errorf("child did not receive parent identity: %v", got)
 	}
 	store.mu.Unlock()
-	set, err = omnisdk.Preview(ctx, authRegistry, omnisdk.DesiredState(resources), wal, args)
+	set, err = omnisdk.Preview(testClient(ctx), authRegistry, omnisdk.DesiredState(resources), wal, args)
 	if err != nil {
 		t.Fatal(err)
 	}

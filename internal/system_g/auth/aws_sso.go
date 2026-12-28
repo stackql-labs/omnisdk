@@ -368,6 +368,10 @@ func (s *AWSSSOSession) do(req *http.Request, result any) error {
 		client.Timeout = 30 * time.Second
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if client.Transport == nil {
+		client.Transport = http.DefaultTransport
+	}
+	client.Transport = httpx.AdmittedTransport(client.Transport)
 	res, err := client.Do(req)
 	if err != nil {
 		if req.Context().Err() != nil {

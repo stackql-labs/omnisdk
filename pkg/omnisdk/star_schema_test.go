@@ -52,7 +52,7 @@ components:
 			t.Fatal(err)
 		}
 	}
-	table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.items")
+	table, err := omnisdk.DescribeTable(testClient(nil), dir, "stackql_unstable_p.s.items")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ components:
 		if err != nil {
 			t.Fatal(err)
 		}
-		resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"i": table})
+		resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"i": table})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ components:
 			t.Fatal(err)
 		}
 	}
-	table, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.pooler_configs")
+	table, err := omnisdk.DescribeTable(testClient(nil), dir, "stackql_unstable_p.s.pooler_configs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,15 +142,15 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"c": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"c": table})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ components:
 	} {
 		t.Run(test.resource, func(t *testing.T) {
 			address := "stackql_unstable_p.s." + test.resource
-			fields, err := omnisdk.DescribeMethodFields(dir, address, "list", omnisdk.MethodSchemaOptions{ParamType: "output"})
+			fields, err := omnisdk.DescribeMethodFields(testClient(nil), dir, address, "list", omnisdk.MethodSchemaOptions{ParamType: "output"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -278,7 +278,7 @@ components:
 			if !reflect.DeepEqual(columns, test.columns) {
 				t.Fatalf("described columns = %v, want %v", columns, test.columns)
 			}
-			table, err := omnisdk.DescribeTable(dir, address)
+			table, err := omnisdk.DescribeTable(testClient(nil), dir, address)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -286,11 +286,11 @@ components:
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"r": table})
+			resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"r": table})
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 			if err != nil {
 				t.Fatal(err)
 			}

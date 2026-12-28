@@ -41,7 +41,12 @@ type destroyPlan struct {
 	keys                         []string
 }
 
-func (p *destroyPlan) Open(ctx context.Context) (Rows, error) {
+func (p *destroyPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	var accessErr error
 	ctx, accessErr = authorizeExecution(ctx, p.args, facade.Permission{Resource: "collection/" + p.name, Action: "destroy"})
 	if accessErr != nil {

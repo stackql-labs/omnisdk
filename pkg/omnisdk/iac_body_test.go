@@ -43,14 +43,14 @@ func TestGoogleCreateSendsTheIntentAsABody(t *testing.T) {
 			// out of an async Operation to know what was made.
 			"", "network", ""),
 	}
-	pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("bodydemo", t.TempDir(), "run-1"), omnisdk.Args{
+	pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("bodydemo", t.TempDir(), "run-1"), omnisdk.Args{
 		Endpoint: srv.URL,
 		Params:   map[string]string{"project": "demo"},
 	})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -103,13 +103,13 @@ func TestRerunConvergesRatherThanReportingDrift(t *testing.T) {
 	state := t.TempDir()
 	run := func(id string) []omnisdk.Row {
 		t.Helper()
-		pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("converge", state, id), omnisdk.Args{
+		pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(res), omnisdk.NewLedger("converge", state, id), omnisdk.Args{
 			Endpoint: srv.URL, Params: map[string]string{"region": "us-east-1"},
 		})
 		if err != nil {
 			t.Fatalf("plan: %v", err)
 		}
-		rows, err := pl.Open(context.Background())
+		rows, err := pl.Open(testClient(context.Background()))
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}

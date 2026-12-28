@@ -59,7 +59,7 @@ func TestRecoverPendingCreateThenResumeWithoutDuplicatingCommittedResources(t *t
 				if err != nil {
 					t.Fatal(err)
 				}
-				plan, err := omnisdk.Prepare(authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, run), omnisdk.Args{Endpoint: endpoint})
+				plan, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState(resources), omnisdk.NewLedger("demo", state, run), omnisdk.Args{Endpoint: endpoint})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -75,7 +75,7 @@ func TestRecoverPendingCreateThenResumeWithoutDuplicatingCommittedResources(t *t
 			if failed[len(failed)-1]["error"] == nil {
 				t.Fatal("expected unknown outcome", failed)
 			}
-			rows, err := omnisdk.ReadLedger(ctx, "demo", state)
+			rows, err := omnisdk.ReadLedger(testClient(ctx), "demo", state)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,7 +93,7 @@ func TestRecoverPendingCreateThenResumeWithoutDuplicatingCommittedResources(t *t
 				identity = "w-2"
 			}
 			store.took()
-			recovery, err := omnisdk.Prepare("", omnisdk.Recover("new", outcome, identity, version), omnisdk.NewLedger("demo", state, "recover"), omnisdk.Args{})
+			recovery, err := omnisdk.Prepare(testClient(nil), "", omnisdk.Recover("new", outcome, identity, version), omnisdk.NewLedger("demo", state, "recover"), omnisdk.Args{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,7 +126,11 @@ func TestRecoverPendingCreateThenResumeWithoutDuplicatingCommittedResources(t *t
 
 func readPlan(t *testing.T, plan omnisdk.Plan) []omnisdk.Row {
 	t.Helper()
-	rows, err := plan.Open(context.Background())
+	return readPlanAs(t, plan, testClient(nil))
+}
+func readPlanAs(t *testing.T, plan omnisdk.Plan, c omnisdk.ClientContext) []omnisdk.Row {
+	t.Helper()
+	rows, err := plan.Open(c)
 	if err != nil {
 		t.Fatal(err)
 	}

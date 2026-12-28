@@ -104,7 +104,7 @@ func TestIaCAdmissionCoverage(t *testing.T) {
 			}
 			state := t.TempDir()
 			args := omnisdk.Args{Endpoint: srv.URL, IACRollback: true}
-			prepared, err := omnisdk.ConvergeGraph(registry, "coverage", state, "run", graph, []omnisdk.Managed{omnisdk.NewManaged("db", []string{"create", "update"}, "id", "id")}, args)
+			prepared, err := omnisdk.ConvergeGraph(testClient(nil), registry, "coverage", state, "run", graph, []omnisdk.Managed{omnisdk.NewManaged("db", []string{"create", "update"}, "id", "id")}, args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestIaCAdmissionCoverage(t *testing.T) {
 					cancel()
 				}()
 			}
-			rows, err := prepared.Open(ctx)
+			rows, err := prepared.Open(testClient(ctx))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestIaCAdmissionCoverage(t *testing.T) {
 				}
 			} else {
 				// A fresh caller context can clean up known ownership after cancellation.
-				cleanup, err := omnisdk.Prepare(registry, omnisdk.Destroy(), omnisdk.NewLedger("coverage", state, "cleanup"), args)
+				cleanup, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.Destroy(), omnisdk.NewLedger("coverage", state, "cleanup"), args)
 				if err != nil {
 					t.Fatal(err)
 				}

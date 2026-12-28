@@ -111,11 +111,11 @@ func TestSelectedAPIAndTokenEndpoint(t *testing.T) {
 					t.Fatalf("resolution=%v %v", ok, err)
 				}
 			}
-			plan, err := omnisdk.NewSelectFromCatalog(root, "stackql_unstable_selector.things.items", omnisdk.Args{Params: map[string]string{"account_host": selected}, AuthByProvider: map[string]*omnisdk.Auth{"selector": auth}})
+			plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "stackql_unstable_selector.things.items", omnisdk.Args{Params: map[string]string{"account_host": selected}, AuthByProvider: map[string]*omnisdk.Auth{"selector": auth}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestSelectedAPIAndTokenEndpoint(t *testing.T) {
 			if catalogue.Provider().(aot.AuthConfigured).AuthDefaults().TokenURLVariables["account_host"].Selector.Values["aws"] == "corrupted" {
 				t.Fatal("mutable auth metadata escaped")
 			}
-			methods, err := omnisdk.DocMethods(version, "selector", "things", "items")
+			methods, err := omnisdk.DocMethods(testClient(nil), version, "selector", "things", "items")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,7 +178,7 @@ func TestTokenSelectorFailsBeforeAnyRequest(t *testing.T) {
 				spec.Selector.Default = "missing"
 			}
 			root, _ := selectorRegistry(t, spec, accountTokenURL)
-			_, err := omnisdk.NewSelectFromCatalog(root, "stackql_unstable_selector.things.items", omnisdk.Args{Params: map[string]string{"account_host": "unused.invalid"}, AuthByProvider: map[string]*omnisdk.Auth{"selector": {Type: "client_credentials", ClientID: "client", ClientSecret: "secret"}}})
+			_, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "stackql_unstable_selector.things.items", omnisdk.Args{Params: map[string]string{"account_host": "unused.invalid"}, AuthByProvider: map[string]*omnisdk.Auth{"selector": {Type: "client_credentials", ClientID: "client", ClientSecret: "secret"}}})
 			if err == nil || !strings.Contains(err.Error(), "account_host") {
 				t.Fatalf("error=%v", err)
 			}
@@ -206,7 +206,7 @@ func TestResolvedSQLScopeOverridesAliasDefaults(t *testing.T) {
 	defer explicit.Close()
 	host := func(server *httptest.Server) string { return strings.TrimPrefix(server.URL, "http://") }
 	root, _ := selectorRegistry(t, omnisdk.ServerVariableSpec{Default: "ignored"}, accountTokenURL)
-	described, err := omnisdk.DescribeTable(root, "stackql_unstable_selector.things.items")
+	described, err := omnisdk.DescribeTable(testClient(nil), root, "stackql_unstable_selector.things.items")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,16 +224,16 @@ func TestResolvedSQLScopeOverridesAliasDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resolved, err := omnisdk.Resolve(statement, map[string]omnisdk.Table{"i": table})
+			resolved, err := omnisdk.Resolve(testClient(nil), statement, map[string]omnisdk.Table{"i": table})
 			if err != nil {
 				t.Fatal(err)
 			}
 			args := omnisdk.Args{Params: resolved.Params(), ProviderAliases: map[string]omnisdk.ProviderBinding{"tenant": {Provider: "selector", Tenancy: "account", Auth: &omnisdk.Auth{Type: "bearer", Credentials: "test-token"}, Params: map[string]string{"account_host": host(fallback)}}}}
-			plan, err := omnisdk.NewGraphQuery(root, resolved.Graph(), args)
+			plan, err := omnisdk.NewGraphQuery(testClient(nil), root, resolved.Graph(), args)
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,7 +314,7 @@ func TestCredentialDestinationPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			policy := &allowHosts{allowed: strings.TrimPrefix(regional.URL, "http://")}
-			plan, err := omnisdk.NewSelectFromCatalog(root, "stackql_unstable_selector.things.items", omnisdk.Args{
+			plan, err := omnisdk.NewSelectFromCatalog(testClient(nil), root, "stackql_unstable_selector.things.items", omnisdk.Args{
 				Params:                 map[string]string{"account_host": host},
 				Endpoint:               tc.endpoint,
 				AuthByProvider:         map[string]*omnisdk.Auth{"selector": {Type: "client_credentials", ClientID: "client", ClientSecret: "dummy-secret"}},
@@ -323,7 +323,7 @@ func TestCredentialDestinationPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := plan.Open(context.Background())
+			rows, err := plan.Open(testClient(context.Background()))
 			if err == nil {
 				for rows.Next() {
 				}

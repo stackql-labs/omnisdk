@@ -1,7 +1,6 @@
 package omnisdk
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -11,7 +10,18 @@ import (
 )
 
 // Credential exposes the SDK authentication module to host authentication commands.
-type Credential = facade.Credential
+type Credential interface {
+	Check(ClientContext) error
+	Principal(ClientContext) (string, error)
+	Revoke(ClientContext) error
+}
+
+func (c *credential) authorize(call ClientContext, action string) error {
+	if err := validateCall(call); err != nil {
+		return err
+	}
+	return facade.CheckAccess(call, "credential/"+c.provider, action)
+}
 
 type credential struct {
 	provider string
@@ -27,7 +37,13 @@ func (c *credential) args() Args {
 	return (Args{AuthByProvider: map[string]*Auth{c.provider: &c.config}}).withCredential(c.provider)
 }
 
-func (c *credential) Check() error {
+func (c *credential) Check(call ClientContext) error {
+	if err := c.authorize(call, "use"); err != nil {
+		return err
+	}
+	return c.check()
+}
+func (c *credential) check() error {
 	switch strings.ToLower(c.config.Type) {
 	case "service_account":
 		_, err := gcpCreds(c.args())
@@ -41,7 +57,10 @@ func (c *credential) Check() error {
 	}
 }
 
-func (c *credential) Principal() (string, error) {
+func (c *credential) Principal(call ClientContext) (string, error) {
+	if err := c.authorize(call, "use"); err != nil {
+		return "", err
+	}
 	if strings.EqualFold(c.config.Type, "service_account") {
 		creds, err := gcpCreds(c.args())
 		if err != nil {
@@ -49,7 +68,7 @@ func (c *credential) Principal() (string, error) {
 		}
 		return creds.ClientEmail, nil
 	}
-	if err := c.Check(); err != nil {
+	if err := c.check(); err != nil {
 		return "", err
 	}
 	if c.config.Username != "" {
@@ -59,7 +78,10 @@ func (c *credential) Principal() (string, error) {
 }
 
 // Revoke revokes an interactive credential using its provider's authentication tool.
-func (c *credential) Revoke(ctx context.Context) error {
+func (c *credential) Revoke(ctx ClientContext) error {
+	if err := c.authorize(ctx, "revoke"); err != nil {
+		return err
+	}
 	switch strings.ToLower(c.config.Type) {
 	case "interactive":
 		return exec.CommandContext(ctx, "gcloud", "auth", "revoke").Run()

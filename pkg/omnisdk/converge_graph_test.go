@@ -126,11 +126,11 @@ func convergeWidgets(t *testing.T, srv *httptest.Server, state string, desired m
 			t.Fatal(err)
 		}
 	}
-	pl, err := omnisdk.ConvergeGraph(authRegistry, "demo", state, "", g, managed, omnisdk.Args{Endpoint: srv.URL, IACRollback: len(rollback) > 0 && rollback[0]})
+	pl, err := omnisdk.ConvergeGraph(testClient(nil), authRegistry, "demo", state, "", g, managed, omnisdk.Args{Endpoint: srv.URL, IACRollback: len(rollback) > 0 && rollback[0]})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestConvergeGraphFailurePreservesProgressByDefault(t *testing.T) {
 			t.Fatal("default failure sent undo:", call)
 		}
 	}
-	cleanup, err := omnisdk.Prepare(authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "cleanup"), omnisdk.Args{Endpoint: server.URL})
+	cleanup, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.Destroy(), omnisdk.NewLedger("demo", state, "cleanup"), omnisdk.Args{Endpoint: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestFailedCompensationRemainsVisibleAndCanBeRecovered(t *testing.T) {
 		t.Fatalf("compensation failure hidden: rows=%v objects=%v", rows, store.items)
 	}
 	rejectDelete.Store(false)
-	pl, err := omnisdk.Prepare(authRegistry, omnisdk.Destroy("w1"), omnisdk.NewLedger("demo", state, "recover-compensation"), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.Destroy("w1"), omnisdk.NewLedger("demo", state, "recover-compensation"), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

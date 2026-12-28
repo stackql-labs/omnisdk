@@ -1,8 +1,7 @@
 # Caller access management
 
 Caller authentication is separate from provider authentication. A provider credential does not grant
-its holder permission to execute operations. Existing applications remain unchanged unless they
-explicitly enable caller access management.
+its holder permission to execute operations. The SDK requires an explicit `ClientContext` for each call.
 
 The public packages are `public/authentication`, `public/principal`, and `public/authorization`.
 Authentication returns an issuer-qualified identity. A directory resolves it to an immutable principal
@@ -11,24 +10,38 @@ not maintain a second membership graph.
 
 ## Library use
 
+At host startup, share one factory across requests.
+
+```go
+factory := omnisdk.NewClientContextFactory(omnisdk.ClientOptions{
+    Limits: omnisdk.ClientLimits{Host: 32, Queue: 4096},
+})
+```
+
+For each protected query, authenticate and resolve the caller before constructing the call.
+
 ```go
 identity, err := authenticator.Authenticate(ctx, evidence)
 if err != nil { return err }
 caller, err := authorization.NewSession(ctx, identity, directory, authorizer)
 if err != nil { return err }
-plan, err := omnisdk.NewGraphQuery(registry, graph, omnisdk.Args{
-    Caller: caller,
-    RequireCaller: true,
-    // Provider credentials and scope are configured separately.
+call, err := factory.NewCall(ctx, omnisdk.CallBinding{
+    Subject: caller.Principal().ID(), Tenant: tenant, Issuer: identity.Issuer(),
+    Method: method, Caller: caller, Providers: providerArgs, Expires: expiry,
 })
 if err != nil { return err }
-rows, err := plan.Open(ctx)
+defer call.Close()
+plan, err := omnisdk.NewGraphQuery(call, registry, graph, omnisdk.Args{RequireCaller: true})
+if err != nil { return err }
+rows, err := plan.Open(call)
+if err != nil { return err }
+defer rows.Close()
+// Consume rows here.
 ```
 
-Alternatively, pass `caller.Context(ctx)` to `Open`. `RequireCaller` rejects a missing session before
-execution or ledger access. The old `Args.Principal` string is not authentication evidence and grants
-no permissions. Application entry points must require authentication when access is enabled; do not
-silently retry a failed authentication or directory lookup as an unprotected request.
+Create the factory once per host. Supply verified tenant, authentication method, expiry and
+provider configuration from the host. Close rows before closing their call. If you return a
+cursor, transfer both cleanup obligations to its owner. A plain Go context cannot open a plan.
 
 Authentication implementations:
 
@@ -104,7 +117,7 @@ it too:
 protected := omnisdk.WithPermissions(plan, args, authorization.Permission{
     Resource: "relation/local.inventory", Action: "read",
 })
-rows, err := protected.Open(ctx)
+rows, err := protected.Open(call)
 ```
 
 `authorization.Authorize(ctx, permissions...)` exposes the same gate for host execution boundaries
@@ -112,8 +125,9 @@ and returns the inherited context. It requires an established caller session. `a
 is its single-permission convenience form. Constructors and document/schema inspection helpers are
 not execution endpoints; applications publishing them as queries must apply their host query gate.
 
-Without a controller, SDK execution stays permissive for legacy callers. Set `RequireCaller` at
-protected application entry points; never fall back to unprotected execution after an error.
+The default factory requires a resolved caller. Standalone hosts can explicitly select
+TrustedLocal and use omnisdk.LocalBinding() for the process owner. Never retry a denied
+request using the local identity.
 
 ## Omni CLI
 

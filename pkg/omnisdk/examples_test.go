@@ -92,7 +92,7 @@ func TestExampleVPCConvergesAndCorrectsDrift(t *testing.T) {
 
 	converge := func(runID string) []omnisdk.Row {
 		t.Helper()
-		pl, err := omnisdk.Prepare(corpus, omnisdk.DesiredState(vpc), omnisdk.NewLedger("demo", state, runID), awsArgs(srv))
+		pl, err := omnisdk.Prepare(testClient(nil), corpus, omnisdk.DesiredState(vpc), omnisdk.NewLedger("demo", state, runID), awsArgs(srv))
 		if err != nil {
 			t.Fatalf("prepare: %v", err)
 		}
@@ -139,7 +139,7 @@ func TestFailedRunRestoresAnUpdate(t *testing.T) {
 			}
 			run := func(runID string, rs ...omnisdk.ManagedResource) []omnisdk.Row {
 				t.Helper()
-				pl, err := omnisdk.Prepare(authRegistry, omnisdk.DesiredState(rs), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: srv.URL, IACRollback: rollback})
+				pl, err := omnisdk.Prepare(testClient(nil), authRegistry, omnisdk.DesiredState(rs), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: srv.URL, IACRollback: rollback})
 				if err != nil {
 					t.Fatalf("prepare: %v", err)
 				}

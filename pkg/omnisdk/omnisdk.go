@@ -557,7 +557,7 @@ type Rows interface {
 
 // Plan is a runnable, planned query. Open executes it under ctx and streams rows.
 type Plan interface {
-	Open(ctx context.Context) (Rows, error)
+	Open(ctx ClientContext) (Rows, error)
 }
 
 // blobSchema is the JSON Schema (draft 2020-12) for the uniform, normalized blob-audit JSONL rows —
@@ -1112,15 +1112,15 @@ var methods = map[string]methodDef{
 // catalog is hand-authored today; a document-inferred catalog implements this same interface later,
 // so consumers (and the CLI) never change.
 type Catalog interface {
-	Resources(filter string) ([]Resource, error)
-	Methods(resource string) ([]Method, error)
-	GetResource(path string) (Resource, bool)
-	GetMethod(path string) (Method, bool)
-	New(method string, args Args) (Plan, error)
+	Resources(call ClientContext, filter string) ([]Resource, error)
+	Methods(call ClientContext, resource string) ([]Method, error)
+	GetResource(call ClientContext, path string) (Resource, bool)
+	GetMethod(call ClientContext, path string) (Method, bool)
+	New(call ClientContext, method string, args Args) (Plan, error)
 	// NewMerged plans several methods and fans their rows into ONE cursor — System-G owns even
 	// disjoint query graphs under a single output node, which the consumer opens as one Plan and
 	// cannot tell apart from a single graph (see plan.MergeRows). This is the multi-cloud audit.
-	NewMerged(methods []string, args Args) (Plan, error)
+	NewMerged(call ClientContext, methods []string, args Args) (Plan, error)
 }
 
 // Default returns the built-in, hand-authored catalog.
@@ -1128,7 +1128,10 @@ func Default() Catalog { return builtin{} }
 
 type builtin struct{}
 
-func (builtin) Resources(filter string) ([]Resource, error) {
+func (builtin) Resources(call ClientContext, filter string) ([]Resource, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
 	re, err := regexp.Compile(filter)
 	if err != nil {
 		return nil, fmt.Errorf("omnisdk: bad filter %q: %w", filter, err)
@@ -1143,7 +1146,10 @@ func (builtin) Resources(filter string) ([]Resource, error) {
 	return out, nil
 }
 
-func (builtin) Methods(resource string) ([]Method, error) {
+func (builtin) Methods(call ClientContext, resource string) ([]Method, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
 	if _, ok := resources[resource]; !ok {
 		return nil, fmt.Errorf("omnisdk: unknown resource %q", resource)
 	}
@@ -1165,12 +1171,18 @@ func (d methodDef) published() Method {
 	return m
 }
 
-func (builtin) GetResource(path string) (Resource, bool) {
+func (builtin) GetResource(call ClientContext, path string) (Resource, bool) {
+	if err := validateCall(call); err != nil {
+		return Resource{}, false
+	}
 	r, ok := resources[path]
 	return r, ok
 }
 
-func (builtin) GetMethod(path string) (Method, bool) {
+func (builtin) GetMethod(call ClientContext, path string) (Method, bool) {
+	if err := validateCall(call); err != nil {
+		return Method{}, false
+	}
 	m, ok := methods[path]
 	if !ok {
 		return Method{}, false
@@ -1178,7 +1190,15 @@ func (builtin) GetMethod(path string) (Method, bool) {
 	return m.published(), true
 }
 
-func (builtin) New(method string, args Args) (Plan, error) {
+func (builtin) New(call ClientContext, method string, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	p, err := compileBuiltinNew(method, args)
+	return bindPlan(call, p, err)
+}
+func compileBuiltinNew(method string, args Args) (Plan, error) {
 	args = withAWSRoleCache(args)
 	if args.TxnRollback {
 		return nil, fmt.Errorf("omnisdk: TxnRollback requires a scoped prepared query with managed mutation targets; legacy catalog methods cannot supply that contract")
@@ -1200,7 +1220,15 @@ func (builtin) New(method string, args Args) (Plan, error) {
 	return &mergedPlan{plans: plans, args: args, echo: echo}, nil
 }
 
-func (builtin) NewMerged(methodPaths []string, args Args) (Plan, error) {
+func (builtin) NewMerged(call ClientContext, methodPaths []string, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	p, err := compileBuiltinNewMerged(methodPaths, args)
+	return bindPlan(call, p, err)
+}
+func compileBuiltinNewMerged(methodPaths []string, args Args) (Plan, error) {
 	if args.TxnRollback {
 		return nil, fmt.Errorf("omnisdk: TxnRollback requires a scoped prepared query with managed mutation targets; legacy catalog methods cannot supply that contract")
 	}
@@ -1273,13 +1301,23 @@ func buildPlans(method string, args Args, seen map[string]bool) ([]plan.Plan, er
 }
 
 // Package-level convenience over the Default catalog (consumers may inject their own instead).
-func Resources(filter string) ([]Resource, error) { return Default().Resources(filter) }
-func Methods(resource string) ([]Method, error)   { return Default().Methods(resource) }
-func GetResource(path string) (Resource, bool)    { return Default().GetResource(path) }
-func GetMethod(path string) (Method, bool)        { return Default().GetMethod(path) }
-func New(method string, args Args) (Plan, error)  { return Default().New(method, args) }
-func NewMerged(methods []string, args Args) (Plan, error) {
-	return Default().NewMerged(methods, args)
+func Resources(call ClientContext, filter string) ([]Resource, error) {
+	return Default().Resources(call, filter)
+}
+func Methods(call ClientContext, resource string) ([]Method, error) {
+	return Default().Methods(call, resource)
+}
+func GetResource(call ClientContext, path string) (Resource, bool) {
+	return Default().GetResource(call, path)
+}
+func GetMethod(call ClientContext, path string) (Method, bool) {
+	return Default().GetMethod(call, path)
+}
+func New(call ClientContext, method string, args Args) (Plan, error) {
+	return Default().New(call, method, args)
+}
+func NewMerged(call ClientContext, methods []string, args Args) (Plan, error) {
+	return Default().NewMerged(call, methods, args)
 }
 
 // checkEndpoint rejects a malformed Endpoint spec HERE, where the error can name the caller. Request
@@ -1304,7 +1342,15 @@ func checkEndpoint(args Args) error {
 //
 // provider names whose credentials the call uses — its key in Args.AuthByProvider. A document alone does not
 // say which provider it belongs to.
-func NewFromDoc(doc []byte, provider, resource string, args Args) (Plan, error) {
+func NewFromDoc(call ClientContext, doc []byte, provider, resource string, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	p, err := compileNewFromDoc(doc, provider, resource, args)
+	return bindPlan(call, p, err)
+}
+func compileNewFromDoc(doc []byte, provider, resource string, args Args) (Plan, error) {
 	args = withAWSRoleCache(args)
 	if args.DocumentVerifier != nil {
 		var err error
@@ -1400,7 +1446,13 @@ func firstOr(ss []string) string {
 
 // DocProviders lists a registry root's providers with the version resolved for each — the newest
 // present, discovered rather than configured.
-func DocProviders(dir string, opts ...stackqldoc.Option) (map[string]string, error) {
+func DocProviders(call ClientContext, dir string, opts ...stackqldoc.Option) (map[string]string, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocProviders(dir, opts...)
+}
+func lookupDocProviders(dir string, opts ...stackqldoc.Option) (map[string]string, error) {
 	reg, err := stackqldoc.OpenRegistry(os.DirFS(dir), opts...)
 	if err != nil {
 		return nil, err
@@ -1417,7 +1469,13 @@ func DocProviders(dir string, opts ...stackqldoc.Option) (map[string]string, err
 // services whose documents are present, and every addressable exchange. An address is
 // "<provider>.<service>.<resource>". The provider lists more services than any bundle ships, and only
 // the present ones are addressable.
-func DocCatalog(dir string, provider ...string) (services []string, addresses []string, err error) {
+func DocCatalog(call ClientContext, dir string, provider ...string) (services []string, addresses []string, err error) {
+	if err := validateCall(call); err != nil {
+		return nil, nil, err
+	}
+	return lookupDocCatalog(dir, provider...)
+}
+func lookupDocCatalog(dir string, provider ...string) (services []string, addresses []string, err error) {
 	var addr string
 	if len(provider) > 0 {
 		addr = provider[0]
@@ -1441,7 +1499,13 @@ type DocService struct {
 }
 
 // DocServices lists provider declarations rather than only runnable services.
-func DocServices(dir, provider string, opts ...stackqldoc.Option) ([]DocService, error) {
+func DocServices(call ClientContext, dir, provider string, opts ...stackqldoc.Option) ([]DocService, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocServices(dir, provider, opts...)
+}
+func lookupDocServices(dir, provider string, opts ...stackqldoc.Option) ([]DocService, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return nil, err
@@ -1463,7 +1527,13 @@ func DocServices(dir, provider string, opts ...stackqldoc.Option) ([]DocService,
 
 // DocAuth is the auth method a provider document selects with no caller credential: its declared
 // type, or the first alternative whose credentials are complete. A kind, never a value.
-func DocAuth(dir, provider string, opts ...stackqldoc.Option) (string, error) {
+func DocAuth(call ClientContext, dir, provider string, opts ...stackqldoc.Option) (string, error) {
+	if err := validateCall(call); err != nil {
+		return "", err
+	}
+	return lookupDocAuth(dir, provider, opts...)
+}
+func lookupDocAuth(dir, provider string, opts ...stackqldoc.Option) (string, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return "", err
@@ -1476,7 +1546,13 @@ func DocAuth(dir, provider string, opts ...stackqldoc.Option) (string, error) {
 }
 
 // DocResources lists every declared resource, including those without a runnable SELECT.
-func DocResources(dir, provider, service string, opts ...stackqldoc.Option) ([]string, error) {
+func DocResources(call ClientContext, dir, provider, service string, opts ...stackqldoc.Option) ([]string, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocResources(dir, provider, service, opts...)
+}
+func lookupDocResources(dir, provider, service string, opts ...stackqldoc.Option) ([]string, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return nil, err
@@ -1498,7 +1574,13 @@ type DocMethod struct {
 }
 
 // DocMethods lists a resource's methods.
-func DocMethods(dir, provider, service, resource string, opts ...stackqldoc.Option) ([]DocMethod, error) {
+func DocMethods(call ClientContext, dir, provider, service, resource string, opts ...stackqldoc.Option) ([]DocMethod, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocMethods(dir, provider, service, resource, opts...)
+}
+func lookupDocMethods(dir, provider, service, resource string, opts ...stackqldoc.Option) ([]DocMethod, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return nil, err
@@ -1531,7 +1613,15 @@ func DocMethods(dir, provider, service, resource string, opts ...stackqldoc.Opti
 
 // NewSelectFromCatalog plans one addressed exchange out of a provider bundle. Same Plan a catalog method
 // returns, so a consumer runs it identically.
-func NewSelectFromCatalog(dir, address string, args Args) (Plan, error) {
+func NewSelectFromCatalog(call ClientContext, dir, address string, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	p, err := compileNewSelectFromCatalog(dir, address, args)
+	return bindPlan(call, p, err)
+}
+func compileNewSelectFromCatalog(dir, address string, args Args) (Plan, error) {
 	if err := validateProviderBindings(args); err != nil {
 		return nil, err
 	}
@@ -2167,7 +2257,12 @@ type cannedPlan struct {
 	echo         map[string]any // the method's declared inputs, stamped onto every row (see withParams)
 }
 
-func (c *cannedPlan) Open(parent context.Context) (Rows, error) {
+func (c *cannedPlan) Open(call ClientContext) (Rows, error) {
+	parent, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	var accessErr error
 	parent, accessErr = executionContext(parent, c.args)
 	if accessErr != nil {
@@ -2215,7 +2310,7 @@ func (c *cannedPlan) decorate(parent context.Context) (context.Context, context.
 		Governor: retry.NewRateGovernor(orFloat(c.args.Tuning.RetryRate, 20), 5),
 	}))
 	ctx = admit.WithAdmissions(ctx, admit.PerScope(orInt(c.args.Tuning.MaxPerHost, 8)))
-	ctx = schedule.WithLimiter(ctx, admit.NewSemaphore(orInt(c.args.Tuning.Parallelism, 16)))
+	ctx = schedule.WithLimiter(ctx, limitWorkers(ctx, admit.NewSemaphore(orInt(c.args.Tuning.Parallelism, 16)), orInt(c.args.Tuning.Parallelism, 16)))
 	// Independent sections of the plan run at once under the same bound, from a pool of their own.
 	ctx = schedule.WithSectionLimiter(ctx, admit.NewSemaphore(orInt(c.args.Tuning.Parallelism, 16)))
 	return ctx, func() { abortCancel(); timeoutCancel(); closeLog() }
@@ -2241,7 +2336,12 @@ type mergedPlan struct {
 	echo  map[string]any // the union signature's inputs, stamped onto every row (see withParams)
 }
 
-func (m *mergedPlan) Open(parent context.Context) (Rows, error) {
+func (m *mergedPlan) Open(call ClientContext) (Rows, error) {
+	parent, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	var accessErr error
 	parent, accessErr = executionContext(parent, m.args)
 	if accessErr != nil {
@@ -2358,7 +2458,19 @@ func UnionAll(plans ...Plan) (Plan, error) {
 	}
 	legs := make([]plan.Plan, 0, len(plans))
 	var args Args
+	var key string
 	for i, p := range plans {
+		if b, ok := p.(scopedPlan); ok {
+			if i == 0 {
+				key = b.key
+			}
+			if b.key != key {
+				return nil, authorization.ErrDenied
+			}
+			p = b.Plan
+		} else if key != "" {
+			return nil, authorization.ErrDenied
+		}
 		c, ok := p.(*cannedPlan)
 		if !ok {
 			return nil, fmt.Errorf("omnisdk: union leg %d is not a query plan", i+1)
@@ -2368,11 +2480,21 @@ func UnionAll(plans ...Plan) (Plan, error) {
 		}
 		legs = append(legs, c.plan)
 	}
-	return &mergedPlan{plans: legs, args: args}, nil
+	m := &mergedPlan{plans: legs, args: args}
+	if key != "" {
+		return scopedPlan{m, key}, nil
+	}
+	return m, nil
 }
 
 // DocResourceNames distinguishes declared resource names from address keys.
-func DocResourceNames(dir, provider, service string, opts ...stackqldoc.Option) (map[string]string, error) {
+func DocResourceNames(call ClientContext, dir, provider, service string, opts ...stackqldoc.Option) (map[string]string, error) {
+	if err := validateCall(call); err != nil {
+		return nil, err
+	}
+	return lookupDocResourceNames(dir, provider, service, opts...)
+}
+func lookupDocResourceNames(dir, provider, service string, opts ...stackqldoc.Option) (map[string]string, error) {
 	c, err := openDocs(dir, provider, opts...)
 	if err != nil {
 		return nil, err

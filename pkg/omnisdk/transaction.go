@@ -92,6 +92,7 @@ type transactionIntent struct {
 }
 
 type transactionRecord struct {
+	Authority      string                       `json:"authority,omitempty"`
 	Attachment     string                       `json:"attachment"`
 	LeaseSeconds   int                          `json:"lease_seconds,omitempty"`
 	InFlight       []transactionIntent          `json:"in_flight,omitempty"`
@@ -158,7 +159,10 @@ func (s *TransactionSession) authorize(ctx context.Context, collection, action s
 	if facade.AccessEnabled(ctx) {
 		return nil, authorization.ErrDenied
 	}
-	return authorizeExecution(ctx, Args{Caller: s.caller, RequireCaller: s.caller != nil}, permission)
+	if s.caller != nil {
+		return nil, authorization.ErrDenied
+	}
+	return facade.Authorize(ctx, permission)
 }
 func transactionKey(collection, id string) facade.LedgerKey {
 	return facade.LedgerKey(collection + "/.transactions/" + id)
@@ -228,7 +232,15 @@ func saveTransaction(ctx context.Context, t *transaction, id string) error {
 // Begin acquires the complete declared write footprint before any mutation and
 // persists ownership/status in the same ledger used by IaC. No desired-state
 // comparison is performed. The session must Finish or Close the transaction.
-func (s *TransactionSession) Begin(ctx context.Context, config TransactionConfig) (TransactionHandle, error) {
+func (s *TransactionSession) Begin(call ClientContext, config TransactionConfig) (TransactionHandle, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+	if entryErr = call.Policies().Coordination().AllowState(call.Scope(), config.State, config.Collection); entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if config.Mode == "" {
@@ -272,7 +284,7 @@ func (s *TransactionSession) Begin(ctx context.Context, config TransactionConfig
 	h.release = func() { release(); stopLifetime() }
 	config.Keys = append([]string(nil), config.Keys...)
 	config.Targets = maps.Clone(config.Targets)
-	t := &transaction{generation: rand.Text(), config: config, held: h, record: transactionRecord{Attachment: h.lease.Holder(), SchemaVersion: 1, LeaseSeconds: config.LeaseSeconds, Mode: config.Mode, Owner: s.owner(), Status: "active", TimeoutSeconds: config.TimeoutSeconds, Keys: config.Keys, DynamicScope: config.DynamicScope, Targets: config.Targets, Journal: "txn-" + id}}
+	t := &transaction{generation: rand.Text(), config: config, held: h, record: transactionRecord{Authority: identityKey(call.Scope()), Attachment: h.lease.Holder(), SchemaVersion: 1, LeaseSeconds: config.LeaseSeconds, Mode: config.Mode, Owner: s.owner(), Status: "active", TimeoutSeconds: config.TimeoutSeconds, Keys: config.Keys, DynamicScope: config.DynamicScope, Targets: config.Targets, Journal: "txn-" + id}}
 	t.run = &managedRun{name: config.Collection, ledger: h.log, journal: h.journal, held: h}
 	if err = saveTransaction(ctx, t, id); err != nil {
 		h.release()
@@ -281,7 +293,7 @@ func (s *TransactionSession) Begin(ctx context.Context, config TransactionConfig
 	s.active[id] = t
 	return TransactionHandle{id: id, generation: t.generation, session: s}, nil
 }
-func (s *TransactionSession) lookup(handle TransactionHandle) (*transaction, error) {
+func (s *TransactionSession) lookup(call ClientContext, handle TransactionHandle) (*transaction, error) {
 	if handle.session != s || handle.id == "" {
 		return nil, fmt.Errorf("%w: foreign transaction handle", authorization.ErrDenied)
 	}
@@ -292,6 +304,12 @@ func (s *TransactionSession) lookup(handle TransactionHandle) (*transaction, err
 	if t == nil {
 		return nil, fmt.Errorf("transaction handle is closed")
 	}
+	if call == nil || t.record.Authority != "" && t.record.Authority != identityKey(call.Scope()) {
+		return nil, authorization.ErrDenied
+	}
+	if err := call.Policies().Coordination().AllowState(call.Scope(), t.config.State, t.config.Collection); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
@@ -299,10 +317,19 @@ func (s *TransactionSession) lookup(handle TransactionHandle) (*transaction, err
 // wrapper, journal, ledger and retained leases. Scope is declared at Begin or
 // extended atomically in dynamic mode. Until update/delete inversion is available, those forms are
 // rejected before dispatch, rather than advertised as rollback-safe.
-func (s *TransactionSession) Execute(ctx context.Context, handle TransactionHandle, registry string, g Graph, managed []Managed, args Args) (result Rows, retErr error) {
+func (s *TransactionSession) Execute(call ClientContext, handle TransactionHandle, registry string, g Graph, managed []Managed, args Args) (result Rows, retErr error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return nil, entryErr
+	}
+	args, entryErr = configureCall(call, args)
+	if entryErr != nil {
+		return nil, entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return nil, err
 	}
@@ -392,10 +419,10 @@ func (s *TransactionSession) Execute(ctx context.Context, handle TransactionHand
 			if nodes[n.Alias()] == nil {
 				return nil, fmt.Errorf("transaction mutation %s has no managed target", n.Alias())
 			}
-			if _, err = DescribeMutation(registry, n.Address(), "delete", args.documentOptions()...); err != nil {
+			if _, err = lookupDescribeMutation(registry, n.Address(), "delete", args.documentOptions()...); err != nil {
 				return nil, fmt.Errorf("transaction create has no delete inverse: %w", err)
 			}
-			declaration, inverseErr := DocInverse(registry, n.Address(), "insert", args.documentOptions()...)
+			declaration, inverseErr := lookupDocInverse(registry, n.Address(), "insert", args.documentOptions()...)
 			if inverseErr != nil {
 				return nil, inverseErr
 			}
@@ -435,12 +462,12 @@ func (s *TransactionSession) Execute(ctx context.Context, handle TransactionHand
 	args.IACRollback = false
 	args.Journal = nil
 	// Validate ownership and graph structure through the existing managed planner.
-	if _, err = ConvergeGraph(registry, t.config.Collection, t.config.State, "probe", g, managed, args); err != nil {
+	if _, err = compileConvergeGraph(registry, t.config.Collection, t.config.State, "probe", g, managed, args); err != nil {
 		return nil, err
 	}
 	t.run.nodes = nodes
 	args.managed = t.run
-	plan, err := NewGraphQuery(registry, g, args)
+	plan, err := compileNewGraphQuery(registry, g, args)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +504,7 @@ func (s *TransactionSession) Execute(ctx context.Context, handle TransactionHand
 	t.run.mu.Lock()
 	appliedBefore := len(t.run.applied)
 	t.run.mu.Unlock()
-	rows, err := plan.Open(runCtx)
+	rows, err := plan.Open(clientOf(runCtx))
 	var output []Row
 	if err == nil {
 		for rows.Next() {
@@ -539,10 +566,15 @@ func (s *TransactionSession) Execute(ctx context.Context, handle TransactionHand
 }
 
 // Commit publishes a durable terminal status before releasing retained locks.
-func (s *TransactionSession) Commit(ctx context.Context, handle TransactionHandle) error {
+func (s *TransactionSession) Commit(call ClientContext, handle TransactionHandle) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return err
 	}
@@ -577,10 +609,19 @@ func (s *TransactionSession) Commit(ctx context.Context, handle TransactionHandl
 
 // Rollback uses the existing managed compensation path under the original locks.
 // Uncertain outcomes or incomplete inverses remain explicit, never successful.
-func (s *TransactionSession) Rollback(ctx context.Context, handle TransactionHandle, registry string, args Args) error {
+func (s *TransactionSession) Rollback(call ClientContext, handle TransactionHandle, registry string, args Args) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+	args, entryErr = configureCall(call, args)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return err
 	}
@@ -645,7 +686,19 @@ func (s *TransactionSession) Close() {
 
 // InspectTransaction is a protected durable status read. It exposes no capability
 // and does not acquire execution rights or replay effects.
-func InspectTransaction(ctx context.Context, config TransactionConfig, id string, args Args) (string, error) {
+func InspectTransaction(call ClientContext, config TransactionConfig, id string, args Args) (string, error) {
+	ctx, e := executionCall(call)
+	if e != nil {
+		return "", e
+	}
+	if e = call.Policies().Coordination().AllowState(call.Scope(), config.State, config.Collection); e != nil {
+		return "", e
+	}
+	args, e = configureCall(call, args)
+	if e != nil {
+		return "", e
+	}
+
 	if _, err := transactionKeys(config, id); err != nil {
 		return "", err
 	}
@@ -677,12 +730,23 @@ func InspectTransaction(ctx context.Context, config TransactionConfig, id string
 	if err = json.Unmarshal(entry.Plan(), &record); err != nil {
 		return "", err
 	}
+	if record.Authority != "" && record.Authority != identityKey(call.Scope()) {
+		return "", authorization.ErrDenied
+	}
 	return record.Status, nil
 }
 
 // Resume creates a new capability after fresh authentication and authorization.
 // It reacquires the recorded footprint; it never replays a possibly sent request.
-func (s *TransactionSession) Resume(ctx context.Context, config TransactionConfig, id string) (TransactionHandle, error) {
+func (s *TransactionSession) Resume(call ClientContext, config TransactionConfig, id string) (TransactionHandle, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+	if entryErr = call.Policies().Coordination().AllowState(call.Scope(), config.State, config.Collection); entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || strings.ContainsAny(id, "/\\.\x00") {
@@ -719,7 +783,7 @@ func (s *TransactionSession) Resume(ctx context.Context, config TransactionConfi
 	if record.SchemaVersion != 1 {
 		return TransactionHandle{}, fmt.Errorf("unsupported transaction schema version")
 	}
-	if record.Owner != s.owner() {
+	if record.Owner != s.owner() || record.Authority != "" && record.Authority != identityKey(call.Scope()) {
 		return TransactionHandle{}, fmt.Errorf("%w: transaction owner differs", authorization.ErrDenied)
 	}
 	if record.Status != "active" && record.Status != "aborted" && record.Status != "executing" && !(pendingStatus && (record.Status == "committed" || record.Status == "rolled_back")) {
@@ -841,19 +905,29 @@ type transactionPlan struct {
 	args     Args
 }
 
-func (p transactionPlan) Open(ctx context.Context) (Rows, error) {
+func (p transactionPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	if len(p.managed) == 0 && transactionReadGraph(p.g) {
 		return p.session.openRead(ctx, p.handle, p.registry, p.g, p.args)
 	}
-	return p.session.Execute(ctx, p.handle, p.registry, p.g, p.managed, p.args)
+	return p.session.Execute(clientOf(ctx), p.handle, p.registry, p.g, p.managed, p.args)
 }
 
 // Queue durably defers a host-translated statement payload. Payloads must contain
 // no credentials. The host owns syntax translation, not execution scheduling.
-func (s *TransactionSession) Queue(ctx context.Context, handle TransactionHandle, payload json.RawMessage) error {
+func (s *TransactionSession) Queue(call ClientContext, handle TransactionHandle, payload json.RawMessage) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return err
 	}
@@ -887,13 +961,18 @@ func (s *TransactionSession) Queue(ctx context.Context, handle TransactionHandle
 // Drain is the dependency barrier used before reads and COMMIT. A queued
 // statement is marked running durably before translation/execution; a crash in
 // that interval requires outcome recovery and never permits automatic replay.
-func (s *TransactionSession) Drain(ctx context.Context, handle TransactionHandle, execute func(context.Context, json.RawMessage) error) error {
+func (s *TransactionSession) Drain(call ClientContext, handle TransactionHandle, execute func(context.Context, json.RawMessage) error) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	if execute == nil {
 		return fmt.Errorf("transaction translator is required")
 	}
 	for {
 		s.mu.Lock()
-		t, err := s.lookup(handle)
+		t, err := s.lookup(clientOf(ctx), handle)
 		if err != nil {
 			s.mu.Unlock()
 			return err
@@ -924,7 +1003,7 @@ func (s *TransactionSession) Drain(ctx context.Context, handle TransactionHandle
 		}
 		err = execute(context.WithValue(runCtx, transactionWorkerKey{}, t), payload)
 		s.mu.Lock()
-		if _, lookupErr := s.lookup(handle); lookupErr != nil {
+		if _, lookupErr := s.lookup(clientOf(ctx), handle); lookupErr != nil {
 			s.mu.Unlock()
 			return lookupErr
 		}
@@ -949,10 +1028,15 @@ func (s *TransactionSession) Drain(ctx context.Context, handle TransactionHandle
 }
 
 // Configuration returns the durable addressing declaration after authorization.
-func (s *TransactionSession) Configuration(ctx context.Context, handle TransactionHandle) (TransactionConfig, error) {
+func (s *TransactionSession) Configuration(call ClientContext, handle TransactionHandle) (TransactionConfig, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return TransactionConfig{}, entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return TransactionConfig{}, err
 	}
@@ -972,7 +1056,7 @@ func (s *TransactionSession) Configuration(ctx context.Context, handle Transacti
 }
 
 func inverseDocument(registry, address string, args Args) (string, error) {
-	table, err := DescribeMutation(registry, address, "delete", args.documentOptions()...)
+	table, err := lookupDescribeMutation(registry, address, "delete", args.documentOptions()...)
 	if err != nil {
 		return "", err
 	}
@@ -997,7 +1081,7 @@ func inverseDocument(registry, address string, args Args) (string, error) {
 
 func (s *TransactionSession) openRead(ctx context.Context, handle TransactionHandle, registry string, g Graph, args Args) (Rows, error) {
 	s.mu.Lock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
@@ -1027,7 +1111,7 @@ func (s *TransactionSession) openRead(ctx context.Context, handle TransactionHan
 	args.TxnRollback = false
 	args.IACRollback = false
 	args.Journal = nil
-	plan, err := NewGraphQuery(registry, g, args)
+	plan, err := compileNewGraphQuery(registry, g, args)
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err
@@ -1037,7 +1121,7 @@ func (s *TransactionSession) openRead(ctx context.Context, handle TransactionHan
 	release := func() { s.mu.Lock(); defer s.mu.Unlock(); t.readers-- }
 	readCtx, cancel := context.WithCancelCause(ctx)
 	stop := context.AfterFunc(t.held.ctx, func() { cancel(context.Cause(t.held.ctx)) })
-	rows, err := plan.Open(readCtx)
+	rows, err := plan.Open(clientOf(readCtx))
 	if err != nil {
 		stop()
 		cancel(nil)
@@ -1067,10 +1151,15 @@ func (r *transactionRows) Close() error {
 }
 
 // Abort marks a host translation/admission failure without claiming compensation.
-func (s *TransactionSession) Abort(ctx context.Context, handle TransactionHandle, cause error) error {
+func (s *TransactionSession) Abort(call ClientContext, handle TransactionHandle, cause error) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return err
 	}
@@ -1110,10 +1199,15 @@ type TransactionSnapshot struct {
 	Pending []TransactionPending `json:"pending,omitempty"`
 }
 
-func (s *TransactionSession) Status(ctx context.Context, handle TransactionHandle) (TransactionSnapshot, error) {
+func (s *TransactionSession) Status(call ClientContext, handle TransactionHandle) (TransactionSnapshot, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return TransactionSnapshot{}, entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return TransactionSnapshot{}, err
 	}
@@ -1161,10 +1255,15 @@ type TransactionRecovery struct {
 // Recover applies an authorized operator's verified provider outcomes. It makes
 // no provider request and records each assertion before its resource CAS. Every
 // uncertain resource must be covered; no request is replayed by this method.
-func (s *TransactionSession) Recover(ctx context.Context, handle TransactionHandle, decision TransactionRecovery) error {
+func (s *TransactionSession) Recover(call ClientContext, handle TransactionHandle, decision TransactionRecovery) error {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return entryErr
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return err
 	}
@@ -1337,7 +1436,19 @@ func (s *TransactionSession) Recover(ctx context.Context, handle TransactionHand
 // BeginWithRegistry freezes the declared target documents and checks inverse
 // authority before acquiring a transaction footprint. Stackql uses this entry
 // point; callers constructing managed graphs directly may validate at Execute.
-func (s *TransactionSession) BeginWithRegistry(ctx context.Context, config TransactionConfig, registry string, args Args) (TransactionHandle, error) {
+func (s *TransactionSession) BeginWithRegistry(call ClientContext, config TransactionConfig, registry string, args Args) (TransactionHandle, error) {
+	ctx, entryErr := executionCall(call)
+	if entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+	if entryErr = call.Policies().Coordination().AllowState(call.Scope(), config.State, config.Collection); entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+	args, entryErr = configureCall(call, args)
+	if entryErr != nil {
+		return TransactionHandle{}, entryErr
+	}
+
 	ctx, err := s.authorize(ctx, config.Collection, "transaction.begin")
 	if err != nil {
 		return TransactionHandle{}, err
@@ -1350,7 +1461,7 @@ func (s *TransactionSession) BeginWithRegistry(ctx context.Context, config Trans
 		} else if binding != nil {
 			return TransactionHandle{}, fmt.Errorf("transactional provider aliases require durable tenancy bindings")
 		}
-		declaration, err := DocInverse(registry, address, "insert", args.documentOptions()...)
+		declaration, err := lookupDocInverse(registry, address, "insert", args.documentOptions()...)
 		if err != nil {
 			return TransactionHandle{}, err
 		}
@@ -1386,13 +1497,13 @@ func (s *TransactionSession) BeginWithRegistry(ctx context.Context, config Trans
 			}
 		}
 	}
-	handle, err := s.Begin(ctx, config)
+	handle, err := s.Begin(clientOf(ctx), config)
 	if err != nil {
 		return TransactionHandle{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, err := s.lookup(handle)
+	t, err := s.lookup(clientOf(ctx), handle)
 	if err != nil {
 		return TransactionHandle{}, err
 	}
@@ -1407,7 +1518,7 @@ func (s *TransactionSession) BeginWithRegistry(ctx context.Context, config Trans
 	return handle, nil
 }
 func authorizeInverse(ctx context.Context, registry, address string, declaration DeclaredInverse, args Args) (context.Context, error) {
-	described, err := DescribeMutation(registry, address, "delete", args.documentOptions()...)
+	described, err := lookupDescribeMutation(registry, address, "delete", args.documentOptions()...)
 	if err != nil {
 		return nil, err
 	}
@@ -1450,7 +1561,7 @@ func implicitTransactionManaged(registry string, g Graph, id string, offset int,
 		if node.Verb() != "insert" {
 			return nil, nil, fmt.Errorf("transaction has no verified inverse for %s", node.Verb())
 		}
-		inverse, err := DocInverse(registry, node.Address(), "insert", args.documentOptions()...)
+		inverse, err := lookupDocInverse(registry, node.Address(), "insert", args.documentOptions()...)
 		if err != nil {
 			return nil, nil, err
 		}

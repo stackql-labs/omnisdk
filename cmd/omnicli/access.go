@@ -103,7 +103,7 @@ func accessContext(ctx context.Context, path, tokenEnv string) (context.Context,
 	if err != nil {
 		return nil, err
 	}
-	return context.WithValue(session.Context(ctx), callerKey{}, session.Principal()), nil
+	return context.WithValue(context.WithValue(session.Context(ctx), sessionKey{}, session), callerKey{}, session.Principal()), nil
 }
 
 // Only the authenticated directory snapshot is exposed; never infer an OS/cloud identity here.
@@ -116,3 +116,5 @@ func currentCaller(ctx context.Context) (principal.Principal, error) {
 	}
 	return caller, nil
 }
+
+type sessionKey struct{}

@@ -73,7 +73,7 @@ func TestDesiredStateReadsThroughPost(t *testing.T) {
 	state := t.TempDir()
 	resource := omnisdk.NewResource("widget", "widgets", "things.widgets", []byte(`{"size":"S"}`), nil, nil, "", "", "id", "id", "")
 	for _, runID := range []string{"first", "second"} {
-		plan, err := omnisdk.Prepare(registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: server.URL})
+		plan, err := omnisdk.Prepare(testClient(nil), registry, omnisdk.DesiredState([]omnisdk.ManagedResource{resource}), omnisdk.NewLedger("demo", state, runID), omnisdk.Args{Endpoint: server.URL})
 		if err != nil {
 			t.Fatal(err)
 		}

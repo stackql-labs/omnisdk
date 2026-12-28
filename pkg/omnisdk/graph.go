@@ -568,7 +568,15 @@ func (g graph) Projections() []Projection   { return g.projections }
 // Every exchange is compiled exactly as a single-address run compiles one, so auth, signing and
 // response handling are unchanged. What the caller adds is the data flow between them — the part a
 // document cannot state, because it describes one provider and a relationship may span two.
-func NewGraphQuery(dir string, g Graph, args Args) (Plan, error) {
+func NewGraphQuery(call ClientContext, dir string, g Graph, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	p, err := compileNewGraphQuery(dir, g, args)
+	return bindPlan(call, p, err)
+}
+func compileNewGraphQuery(dir string, g Graph, args Args) (Plan, error) {
 	resolved, _ := g.(graph)
 	args = withAWSRoleCache(args)
 	if args.TxnRollback && args.managed == nil {

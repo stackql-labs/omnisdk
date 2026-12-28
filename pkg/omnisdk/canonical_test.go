@@ -71,11 +71,11 @@ func TestCanonicalInputSelection(t *testing.T) {
 				fmt.Fprintf(w, `[{"id":%q,"size":"S","color":"blue"}]`, "parent-from-"+id)
 			}))
 			defer srv.Close()
-			pl, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{Endpoint: srv.URL})
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{Endpoint: srv.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := pl.Open(context.Background())
+			rows, err := pl.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,7 +99,7 @@ func TestCanonicalRequiredInputIsCheckedBeforeEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{}); err == nil {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{}); err == nil {
 		t.Fatal("accepted an unsatisfied hard-required input")
 	}
 }
@@ -111,7 +111,7 @@ func TestCanonicalPrunesUnselectedCatalogLookups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{}); err != nil {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -123,7 +123,7 @@ func TestCanonicalCallerInputCanBeTransformedUnderSameName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{}); err != nil {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -156,11 +156,11 @@ func TestCanonicalRequiredInputCannotBeWaivedByAdmission(t *testing.T) {
 				fmt.Fprintf(w, `[{"id":%s}]`, test.value)
 			}))
 			defer srv.Close()
-			pl, err := omnisdk.NewGraphQuery(authRegistry, graph, omnisdk.Args{Endpoint: srv.URL})
+			pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, graph, omnisdk.Args{Endpoint: srv.URL})
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows, err := pl.Open(context.Background())
+			rows, err := pl.Open(testClient(context.Background()))
 			if err != nil {
 				t.Fatal(err)
 			}

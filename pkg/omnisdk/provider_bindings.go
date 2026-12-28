@@ -217,7 +217,12 @@ func scopePlan(p Plan, args Args, binding *ProviderBinding) Plan {
 	}
 	return tenancyPlan{Plan: p, args: args, binding: *binding}
 }
-func (p tenancyPlan) Open(ctx context.Context) (Rows, error) {
+func (p tenancyPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	ctx, err := executionContext(ctx, p.args)
 	if err != nil {
 		return nil, err
@@ -227,5 +232,5 @@ func (p tenancyPlan) Open(ctx context.Context) (Rows, error) {
 	if err != nil {
 		return nil, err
 	}
-	return p.Plan.Open(requestpolicy.WithTenancy(ctx, provider, p.binding.Tenancy))
+	return p.Plan.Open(clientOf(requestpolicy.WithTenancy(ctx, provider, p.binding.Tenancy)))
 }

@@ -67,7 +67,7 @@ func TestRecoveryRejectsStalePriorStateAndDependents(t *testing.T) {
 			if scenario == "stale" {
 				submitted = "outdated"
 			}
-			_, err = (ledgerWAL{collection: "demo", state: state, runID: "recover"}).Recover(ctx, "item", "absent", "", submitted, Args{})
+			_, err = (ledgerWAL{collection: "demo", state: state, runID: "recover"}).Recover(testClient(ctx), "item", "absent", "", submitted, Args{})
 			if err == nil {
 				t.Fatal("unsafe recovery accepted")
 			}

@@ -164,7 +164,12 @@ func estimateGraph(g Graph, tables map[string]Table, choice *alternative) Candid
 // ResolveWithBudget generates executable read graphs without opening any
 // sources. The returned resolution is consumed by NewGraphQuery as usual.
 // Reports include rejected candidates. These estimates cannot cap runtime use.
-func ResolveWithBudget(q query.Unresolved, tables map[string]Table, d sqlfn.Dialect, b PlanningBudget) (Resolution, []CandidateEstimate, error) {
+func ResolveWithBudget(call ClientContext, q query.Unresolved, tables map[string]Table, d sqlfn.Dialect, b PlanningBudget) (Resolution, []CandidateEstimate, error) {
+	if err := validateCall(call); err != nil {
+		return nil, nil, err
+	}
+	b = budget(call, b)
+
 	costs := make(map[readKey]ReadEstimate)
 	var candidates []candidate
 	var reports []CandidateEstimate

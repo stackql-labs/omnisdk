@@ -142,7 +142,7 @@ func TestTranspileSimpleJoin(t *testing.T) {
 
 	// Composition is the last assertion: an exchange whose required input nothing supplies, or an
 	// edge onto a node the graph does not run, fails HERE — before a request is made.
-	if _, err := omnisdk.NewGraphQuery(corpus, g, args); err != nil {
+	if _, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, args); err != nil {
 		t.Fatalf("plan: %v", err)
 	}
 }
@@ -258,7 +258,7 @@ func TestRealWorldQueryEndToEnd(t *testing.T) {
 	for _, j := range q.From() {
 		r := j.Resource()
 		provider, rest, _ := strings.Cut(r.Handle(), ".")
-		tbl, err := omnisdk.DescribeTable(corpus, providers[provider]+"."+rest)
+		tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, providers[provider]+"."+rest)
 		if err != nil {
 			t.Fatalf("describe %s: %v", r.Alias(), err)
 		}
@@ -266,15 +266,15 @@ func TestRealWorldQueryEndToEnd(t *testing.T) {
 	}
 
 	// 3. Resolve and run.
-	res, err := omnisdk.Resolve(q, tables)
+	res, err := omnisdk.Resolve(testClient(nil), q, tables)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -340,7 +340,7 @@ func tryQueryWith(t *testing.T, q query.Unresolved, adjust func(*omnisdk.Args), 
 	tables := map[string]omnisdk.Table{}
 	for _, j := range q.From() {
 		_, rest, _ := strings.Cut(j.Resource().Handle(), ".")
-		tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_aws."+rest)
+		tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_aws."+rest)
 		if err != nil {
 			t.Fatalf("describe: %v", err)
 		}
@@ -348,13 +348,13 @@ func tryQueryWith(t *testing.T, q query.Unresolved, adjust func(*omnisdk.Args), 
 	}
 	if tg := q.Target(); tg != nil {
 		_, rest, _ := strings.Cut(tg.Resource().Handle(), ".")
-		tbl, err := omnisdk.DescribeMutation(corpus, "stackql_unstable_aws."+rest, tg.Verb().String())
+		tbl, err := omnisdk.DescribeMutation(testClient(nil), corpus, "stackql_unstable_aws."+rest, tg.Verb().String())
 		if err != nil {
 			t.Fatalf("describe target: %v", err)
 		}
 		tables[tg.Resource().Alias()] = tbl
 	}
-	res, err := omnisdk.Resolve(q, tables)
+	res, err := omnisdk.Resolve(testClient(nil), q, tables)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -362,11 +362,12 @@ func tryQueryWith(t *testing.T, q query.Unresolved, adjust func(*omnisdk.Args), 
 	if adjust != nil {
 		adjust(&args)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), args)
+	call := callerClient(nil, args.Caller)
+	pl, err := omnisdk.NewGraphQuery(call, corpus, res.Graph(), args)
 	if err != nil {
 		return nil, nil, err
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(call)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -505,7 +506,7 @@ func TestOrOfEqualityBranchesSendsEachPair(t *testing.T) {
 // The branches supply function_name, so the star expands to GetFunction's columns, not ListFunctions'.
 func TestOrBranchesChooseTheStarColumns(t *testing.T) {
 	requireCorpus(t)
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_aws.lambda.functions")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_aws.lambda.functions")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +516,7 @@ func TestOrBranchesChooseTheStarColumns(t *testing.T) {
 	q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("f", "aws.lambda.functions"), query.Base)},
 		[]query.Predicate{query.NewOr(pair("us-east-1", "one"), pair("us-west-2", "two"))},
 		[]query.Output{query.NewOutput("", query.NewStar(""))})
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"f": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"f": tbl})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +549,7 @@ func TestOrBranchRequestsAreBoundedCancellableAndFail(t *testing.T) {
 			fmt.Fprintf(w, `[{"id":%q}]`, id)
 		}))
 		defer srv.Close()
-		widgets, err := omnisdk.DescribeTable(authRegistry, "stackql_unstable_widgets.things.widgets")
+		widgets, err := omnisdk.DescribeTable(testClient(nil), authRegistry, "stackql_unstable_widgets.things.widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -558,15 +559,15 @@ func TestOrBranchRequestsAreBoundedCancellableAndFail(t *testing.T) {
 		}
 		q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("w", "widgets"), query.Base)},
 			[]query.Predicate{query.NewOr(branches...)}, []query.Output{query.NewOutput("id", query.NewColumn("w", "id"))})
-		res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"w": widgets})
+		res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"w": widgets})
 		if err != nil {
 			t.Fatal(err)
 		}
-		pl, err := omnisdk.NewGraphQuery(authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning})
+		pl, err := omnisdk.NewGraphQuery(testClient(nil), authRegistry, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params(), Tuning: tuning})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rows, err := pl.Open(ctx)
+		rows, err := pl.Open(testClient(ctx))
 		if err == nil {
 			for rows.Next() {
 			}
@@ -645,7 +646,7 @@ func TestJoinNeitherSideNeeds(t *testing.T) {
 // and b carries the equality as its match condition.
 func TestJoinNeitherSideNeedsIsAProbe(t *testing.T) {
 	requireCorpus(t)
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_aws.iam.users")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_aws.iam.users")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +659,7 @@ func TestJoinNeitherSideNeedsIsAProbe(t *testing.T) {
 		[]query.Predicate{query.NewEq(query.NewColumn("", "region"), query.NewLiteral("us-east-1"))},
 		[]query.Output{query.NewOutput("a", query.NewColumn("a", "UserName"))},
 	)
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"a": tbl, "b": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"a": tbl, "b": tbl})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,11 +812,11 @@ func TestStarOverASelfJoinIsAmbiguous(t *testing.T) {
 		nil,
 		[]query.Output{query.NewOutput("", query.NewStar(""))},
 	)
-	tbl, err := omnisdk.DescribeTable(corpus, iamUsers)
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, iamUsers)
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
-	if _, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"a": tbl, "b": tbl}); err == nil {
+	if _, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"a": tbl, "b": tbl}); err == nil {
 		t.Error("resolved a star whose columns collide")
 	}
 }
@@ -932,11 +933,11 @@ func TestMutationRefusesAConditionItCannotTake(t *testing.T) {
 		[]query.Predicate{query.NewCompare(query.Ne, query.NewColumn("t", "Path"), query.NewLiteral("/keep/"))},
 		nil,
 	)
-	tbl, err := omnisdk.DescribeMutation(corpus, iamUsers, "delete")
+	tbl, err := omnisdk.DescribeMutation(testClient(nil), corpus, iamUsers, "delete")
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
-	if _, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"t": tbl}); err == nil {
+	if _, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"t": tbl}); err == nil {
 		t.Error("resolved a delete whose condition would apply after the effect")
 	}
 }
@@ -976,19 +977,19 @@ func TestInsertIntoAJSONBody(t *testing.T) {
 			query.NewOutput("location", query.NewColumn("b", "location")),
 		},
 	)
-	tbl, err := omnisdk.DescribeMutation(corpus, address, "insert")
+	tbl, err := omnisdk.DescribeMutation(testClient(nil), corpus, address, "insert")
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"b": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"b": tbl})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -1153,15 +1154,15 @@ func TestLeftJoinRefusesAPreservedSideThatNeedsTheOther(t *testing.T) {
 		},
 		nil, nil,
 	)
-	pt, err := omnisdk.DescribeTable(corpus, iamAttachedPolicies)
+	pt, err := omnisdk.DescribeTable(testClient(nil), corpus, iamAttachedPolicies)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ut, err := omnisdk.DescribeTable(corpus, iamUsers)
+	ut, err := omnisdk.DescribeTable(testClient(nil), corpus, iamUsers)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"p": pt, "u": ut}); err == nil {
+	if _, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"p": pt, "u": ut}); err == nil {
 		t.Error("resolved a left join whose preserved side needs the joined one")
 	}
 }
@@ -1208,19 +1209,19 @@ func TestInsertSeveralRowsIntoAJSONBody(t *testing.T) {
 		}
 	}
 	q := mustMutation(t, query.NewInsertRows(query.NewResource("b", "google.storage.buckets"), row("a", "US"), row("b", "EU")), nil, nil, nil)
-	tbl, err := omnisdk.DescribeMutation(corpus, "stackql_unstable_google.storage.buckets", "insert")
+	tbl, err := omnisdk.DescribeMutation(testClient(nil), corpus, "stackql_unstable_google.storage.buckets", "insert")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"b": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"b": tbl})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1330,11 +1331,11 @@ func TestTiedMethodsPreferTheRead(t *testing.T) {
 		[]query.Predicate{query.NewEq(query.NewColumn("a", "subscription_id"), query.NewLiteral("sub"))},
 		[]query.Output{query.NewOutput("name", query.NewColumn("a", "name"))},
 	)
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_azure.storage.storage_accounts")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_azure.storage.storage_accounts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"a": tbl})
+	res, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"a": tbl})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -1352,11 +1353,11 @@ func TestTiedMethodsPreferTheRead(t *testing.T) {
 		fmt.Fprint(w, `{"value":[{"name":"acct"}]}`)
 	}))
 	defer srv.Close()
-	pl, err := omnisdk.NewGraphQuery(corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, res.Graph(), omnisdk.Args{Endpoint: srv.URL, Params: res.Params()})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1379,12 +1380,12 @@ func TestResponsesDeclaredByRefHaveColumns(t *testing.T) {
 		"stackql_unstable_entra_id.applications.applications":       query.NewOutput("", query.NewStar("")),
 		"stackql_unstable_entra_id.directory_roles.directory_roles": query.NewOutput("displayName", query.NewColumn("", "displayName")),
 	} {
-		tbl, err := omnisdk.DescribeTable(corpus, addr)
+		tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, addr)
 		if err != nil {
 			t.Fatal(err)
 		}
 		q := mustQuery(t, []query.Join{query.NewJoin(query.NewResource("r", addr), query.Base)}, nil, []query.Output{out})
-		if _, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"r": tbl}); err != nil {
+		if _, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"r": tbl}); err != nil {
 			t.Errorf("%s: %v", addr, err)
 		}
 	}
@@ -1406,11 +1407,11 @@ func TestS3RequestsCarryThePayloadHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err := omnisdk.NewGraphQuery(corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"region": "us-east-1"}})
+	pl, err := omnisdk.NewGraphQuery(testClient(nil), corpus, g, omnisdk.Args{Endpoint: srv.URL, Params: map[string]string{"region": "us-east-1"}})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	rows, err := pl.Open(context.Background())
+	rows, err := pl.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1426,7 +1427,7 @@ func TestS3RequestsCarryThePayloadHash(t *testing.T) {
 // the token's columns, not the envelope's (etag, items, kind).
 func TestDefaultObjectKeyIsItems(t *testing.T) {
 	requireCorpus(t)
-	tbl, err := omnisdk.DescribeTable(corpus, "stackql_unstable_googleadmin.directory.tokens")
+	tbl, err := omnisdk.DescribeTable(testClient(nil), corpus, "stackql_unstable_googleadmin.directory.tokens")
 	if err != nil {
 		t.Skipf("corpus has no googleadmin tokens: %v", err)
 	}

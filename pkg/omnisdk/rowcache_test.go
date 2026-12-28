@@ -84,7 +84,7 @@ func cachedArgs(t *testing.T, endpoint string) omnisdk.Args {
 }
 func cachedPlan(t *testing.T, dir string, args omnisdk.Args, field string, id int) omnisdk.Plan {
 	t.Helper()
-	table, err := omnisdk.DescribeTable(dir, cachedAddress)
+	table, err := omnisdk.DescribeTable(testClient(nil), dir, cachedAddress)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,11 +97,11 @@ func cachedPlan(t *testing.T, dir string, args omnisdk.Args, field string, id in
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"i": table})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"i": table})
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), args)
+	p, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func cachedPlan(t *testing.T, dir string, args omnisdk.Args, field string, id in
 }
 func cacheRows(t *testing.T, p omnisdk.Plan) []omnisdk.Row {
 	t.Helper()
-	rows, err := p.Open(context.Background())
+	rows, err := p.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestReadOverResponseBudgetFailsWithoutRows(t *testing.T) {
 	dir := cachedFixture(t)
 	args := cachedArgs(t, server.URL)
 	args.Tuning.MaxResponseBytes = 16
-	rows, err := cachedPlan(t, dir, args, "id", 0).Open(context.Background())
+	rows, err := cachedPlan(t, dir, args, "id", 0).Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestReadCacheNeverCachesMutations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := omnisdk.NewGraphQuery(cachedFixture(t), graph, args)
+	p, err := omnisdk.NewGraphQuery(testClient(nil), cachedFixture(t), graph, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestReadCacheRequiresPartitionAndTracksDocumentChanges(t *testing.T) {
 		t.Fatal("document revision reused old rows")
 	}
 	args.ReadCachePartition = ""
-	if _, err = omnisdk.NewSelectFromCatalog(dir, cachedAddress, args); err == nil {
+	if _, err = omnisdk.NewSelectFromCatalog(testClient(nil), dir, cachedAddress, args); err == nil {
 		t.Fatal("missing partition accepted")
 	}
 }
@@ -305,7 +305,7 @@ func TestReadCachePaginationAndLateFailure(t *testing.T) {
 	defer server.Close()
 	args := cachedArgs(t, server.URL)
 	p := cachedPlan(t, cachedFixture(t), args, "id", 0)
-	rows, err := p.Open(context.Background())
+	rows, err := p.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,11 +415,11 @@ func TestReadErrorPolicyNeverSwallowsDocumentMutationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(cachedFixture(t), graph, args)
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), cachedFixture(t), graph, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

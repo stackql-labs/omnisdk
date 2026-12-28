@@ -66,7 +66,7 @@ components:
 	if err := os.WriteFile(filepath.Join(dir, "services/s.yaml"), []byte(doc), 0644); err != nil {
 		t.Fatal(err)
 	}
-	tab, err := omnisdk.DescribeTable(dir, "stackql_unstable_p.s.items")
+	tab, err := omnisdk.DescribeTable(testClient(nil), dir, "stackql_unstable_p.s.items")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,15 +74,15 @@ components:
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"i": tab})
+	resolved, err := omnisdk.Resolve(testClient(nil), q, map[string]omnisdk.Table{"i": tab})
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := omnisdk.NewGraphQuery(dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
+	plan, err := omnisdk.NewGraphQuery(testClient(nil), dir, resolved.Graph(), omnisdk.Args{Endpoint: server.URL, Params: resolved.Params()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := plan.Open(context.Background())
+	rows, err := plan.Open(testClient(context.Background()))
 	if err != nil {
 		t.Fatal(err)
 	}

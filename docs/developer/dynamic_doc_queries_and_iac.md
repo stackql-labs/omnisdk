@@ -1,5 +1,6 @@
-
 # Dynamic Queries and IAC
+
+The Go examples use a [client context](access_management.md#library-use) named `call`.
 
 ### Calling it from Go
 
@@ -39,11 +40,11 @@ if err != nil {
     return err
 }
 
-pl, err := omnisdk.NewGraphQuery(registryRoot, g, omnisdk.Args{
+pl, err := omnisdk.NewGraphQuery(call, registryRoot, g, omnisdk.Args{
     AuthByProvider: map[string]*omnisdk.Auth{"aws": awsAuth},    // per provider; absent falls back to the env
     Params: map[string]string{"region": "us-east-1"},    // scope
 })
-rows, err := pl.Open(ctx)
+rows, err := pl.Open(call)
 defer rows.Close()
 for rows.Next() {
     row := rows.Row() // {"VpcId":…, "SubnetId":…, "CidrBlock":…}
@@ -75,12 +76,12 @@ res := []omnisdk.ManagedResource{
     ),
 }
 
-pl, err := omnisdk.Prepare(registryRoot, omnisdk.DesiredState(res), omnisdk.NewLedger("scratch", stateDir, runID),
+pl, err := omnisdk.Prepare(call, registryRoot, omnisdk.DesiredState(res), omnisdk.NewLedger("scratch", stateDir, runID),
     omnisdk.Args{AuthByProvider: map[string]*omnisdk.Auth{"aws": awsAuth}, Params: map[string]string{"region": "us-east-1"}})
 if err != nil {
     return err
 }
-rows, err := pl.Open(ctx)   // the run happens here
+rows, err := pl.Open(call)   // the run happens here
 ```
 
 Rows report `{"key":…, "identity":…, "status":…}`, with a final row carrying `error`,
@@ -100,7 +101,7 @@ res, err := bp.Resources(map[string]string{
 
 ### Preview and apply a change set
 
-`omnisdk.Preview(ctx, registry, omnisdk.DesiredState(resources), wal, args)` returns a versioned
+`omnisdk.Preview(call, registry, omnisdk.DesiredState(resources), wal, args)` returns a versioned
 `ChangeSet` that can be marshalled to JSON. It reads provider and ledger state without dispatching
 resource mutations. The `desired` field uses the existing IaC resource grammar.
 
@@ -134,10 +135,10 @@ q, err := query.New(
     []query.Predicate{query.NewEq(query.NewColumn("", "region"), query.NewLiteral("us-east-1"))},
     []query.Output{query.NewOutput("UserName", query.NewColumn("u", "UserName"))},
 )
-users, _ := omnisdk.DescribeTable(registryRoot, "stackql_unstable_aws.iam.users")
-keys, _ := omnisdk.DescribeTable(registryRoot, "stackql_unstable_aws.iam.access_keys")
-res, err := omnisdk.Resolve(q, map[string]omnisdk.Table{"u": users, "k": keys})
-pl, err := omnisdk.NewGraphQuery(registryRoot, res.Graph(), omnisdk.Args{Params: res.Params()})
+users, _ := omnisdk.DescribeTable(call, registryRoot, "stackql_unstable_aws.iam.users")
+keys, _ := omnisdk.DescribeTable(call, registryRoot, "stackql_unstable_aws.iam.access_keys")
+res, err := omnisdk.Resolve(call, q, map[string]omnisdk.Table{"u": users, "k": keys})
+pl, err := omnisdk.NewGraphQuery(call, registryRoot, res.Graph(), omnisdk.Args{Params: res.Params()})
 ```
 
 Join forms: `Inner` and `Left` send an `ON` value a table's methods take as a request per row;
@@ -180,7 +181,7 @@ nodes := []omnisdk.Node{
 }
 // Wire r.identity → live.id, d.size → create/update.size, d.identity → update.id; branch on
 // d.status (DiffAbsent → create, DiffDrift → update); then:
-pl, err := omnisdk.ConvergeGraph(registryRoot, "demo", stateDir, "", g,
+pl, err := omnisdk.ConvergeGraph(call, registryRoot, "demo", stateDir, "", g,
     []omnisdk.Managed{omnisdk.NewManaged("w1", []string{"create", "update"}, "id", "id")}, args)
 ```
 

@@ -32,7 +32,7 @@ func TestTransactionRetainsIaCLocksAndCompensatesAfterResume(t *testing.T) {
 	}
 	defer session.Close()
 	config := omnisdk.TransactionConfig{Collection: "sql", State: t.TempDir(), DynamicScope: true}
-	handle, err := session.Begin(ctx, config)
+	handle, err := session.Begin(callerClient(ctx, caller), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestTransactionRetainsIaCLocksAndCompensatesAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := omnisdk.Args{Endpoint: server.URL}
-	rows, err := session.Execute(ctx, handle, registry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, args)
+	rows, err := session.Execute(callerClient(ctx, caller), handle, registry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,28 +87,28 @@ func TestTransactionRetainsIaCLocksAndCompensatesAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	if err := other.Commit(ctx, handle); !errors.Is(err, authorization.ErrDenied) {
+	if err := other.Commit(callerClient(ctx, caller), handle); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal("foreign session used handle", err)
 	}
-	if _, err := other.Resume(ctx, config, handle.ID()); err == nil {
+	if _, err := other.Resume(callerClient(ctx, caller), config, handle.ID()); err == nil {
 		t.Fatal("resumed active writer")
 	}
 	session.Close()
-	recovered, err := other.Resume(ctx, config, handle.ID())
+	recovered, err := other.Resume(callerClient(ctx, caller), config, handle.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := other.Rollback(ctx, recovered, registry, args); err != nil {
+	if err := other.Rollback(callerClient(ctx, caller), recovered, registry, args); err != nil {
 		t.Fatal(err)
 	}
 	if deletes.Load() != 1 {
 		t.Fatal("persisted inverse not executed", deletes.Load())
 	}
-	status, err := omnisdk.InspectTransaction(ctx, config, handle.ID(), omnisdk.Args{Caller: caller})
+	status, err := omnisdk.InspectTransaction(callerClient(ctx, caller), config, handle.ID(), omnisdk.Args{Caller: caller})
 	if err != nil || status != "rolled_back" {
 		t.Fatal(status, err)
 	}
-	if _, err := other.Resume(ctx, config, handle.ID()); err == nil {
+	if _, err := other.Resume(callerClient(ctx, caller), config, handle.ID()); err == nil {
 		t.Fatal("closed transaction resumed")
 	}
 }
@@ -121,7 +121,7 @@ func TestTransactionRejectsIrreversibleMutationBeforeDispatch(t *testing.T) {
 	}
 	defer session.Close()
 	config := omnisdk.TransactionConfig{Collection: "sql", State: t.TempDir(), Keys: []string{"widget"}}
-	handle, err := session.Begin(context.Background(), config)
+	handle, err := session.Begin(callerClient(context.Background(), caller), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,13 +132,13 @@ func TestTransactionRejectsIrreversibleMutationBeforeDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := session.Execute(context.Background(), handle, authRegistry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"delete"}, "id", "id")}, omnisdk.Args{Endpoint: server.URL}); err == nil {
+	if _, err := session.Execute(callerClient(context.Background(), caller), handle, authRegistry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"delete"}, "id", "id")}, omnisdk.Args{Endpoint: server.URL}); err == nil {
 		t.Fatal("irreversible delete accepted")
 	}
 	if requests.Load() != 0 {
 		t.Fatal("irreversible request dispatched")
 	}
-	if err := session.Rollback(context.Background(), handle, authRegistry, omnisdk.Args{}); err != nil {
+	if err := session.Rollback(callerClient(context.Background(), caller), handle, authRegistry, omnisdk.Args{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -151,7 +151,7 @@ func TestTransactionAuthorizationPrecedesPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	if _, err := session.Begin(context.Background(), omnisdk.TransactionConfig{Collection: "sql", State: t.TempDir()}); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := session.Begin(callerClient(context.Background(), caller), omnisdk.TransactionConfig{Collection: "sql", State: t.TempDir()}); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal(err)
 	}
 }
@@ -161,32 +161,32 @@ func TestTransactionDeferredQueueSurvivesResumeAndChecksFreshPolicy(t *testing.T
 	caller, _ := accessContractCaller(t, true)
 	session, _ := omnisdk.NewTransactionSession(caller)
 	config := omnisdk.TransactionConfig{Mode: omnisdk.TransactionLazy, Collection: "sql", State: t.TempDir()}
-	handle, err := session.Begin(ctx, config)
+	handle, err := session.Begin(callerClient(ctx, caller), config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = session.Queue(ctx, handle, []byte(`{"sql":"first"}`)); err != nil {
+	if err = session.Queue(callerClient(ctx, caller), handle, []byte(`{"sql":"first"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err = session.Queue(ctx, handle, []byte(`{"sql":"second"}`)); err != nil {
+	if err = session.Queue(callerClient(ctx, caller), handle, []byte(`{"sql":"second"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err = session.Commit(ctx, handle); err == nil {
+	if err = session.Commit(callerClient(ctx, caller), handle); err == nil {
 		t.Fatal("committed unexecuted statements")
 	}
 	denied, _ := accessContractCaller(t, false)
-	if err = session.Commit(denied.Context(ctx), handle); !errors.Is(err, authorization.ErrDenied) {
+	if err = session.Commit(callerClient(ctx, denied), handle); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal("fresh policy ignored", err)
 	}
 	session.Close()
 	resumed, _ := omnisdk.NewTransactionSession(caller)
 	defer resumed.Close()
-	handle, err = resumed.Resume(ctx, config, handle.ID())
+	handle, err = resumed.Resume(callerClient(ctx, caller), config, handle.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
 	var order []string
-	if err = resumed.Drain(ctx, handle, func(ctx context.Context, payload json.RawMessage) error {
+	if err = resumed.Drain(callerClient(ctx, caller), handle, func(ctx context.Context, payload json.RawMessage) error {
 		var item struct{ SQL string }
 		if err := json.Unmarshal(payload, &item); err != nil {
 			return err
@@ -199,7 +199,7 @@ func TestTransactionDeferredQueueSurvivesResumeAndChecksFreshPolicy(t *testing.T
 	if fmt.Sprint(order) != "[first second]" {
 		t.Fatal(order)
 	}
-	if err = resumed.Commit(ctx, handle); err != nil {
+	if err = resumed.Commit(callerClient(ctx, caller), handle); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -234,7 +234,7 @@ func TestTransactionRecoveryRequiresVerifiedVersionAndNeverReplaysCreate(t *test
 	caller, _ := accessContractCaller(t, true)
 	session, _ := omnisdk.NewTransactionSession(caller)
 	config := omnisdk.TransactionConfig{Collection: "recovery", State: t.TempDir(), Keys: []string{"widget"}}
-	handle, err := session.Begin(ctx, config)
+	handle, err := session.Begin(callerClient(ctx, caller), config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,38 +252,38 @@ func TestTransactionRecoveryRequiresVerifiedVersionAndNeverReplaysCreate(t *test
 	defer server.Close()
 	graph, _ := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewMutationNode("create", widgets, "insert", map[string]string{"size": "M"}, nil, nil)}, nil)
 	args := omnisdk.Args{Endpoint: server.URL}
-	if _, err = session.Execute(ctx, handle, registry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, args); err == nil {
+	if _, err = session.Execute(callerClient(ctx, caller), handle, registry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, args); err == nil {
 		t.Fatal("missing identity accepted")
 	}
 	session.Close()
 	recovered, _ := omnisdk.NewTransactionSession(caller)
 	defer recovered.Close()
-	handle, err = recovered.Resume(ctx, config, handle.ID())
+	handle, err = recovered.Resume(callerClient(ctx, caller), config, handle.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = recovered.Commit(ctx, handle); err == nil {
+	if err = recovered.Commit(callerClient(ctx, caller), handle); err == nil {
 		t.Fatal("committed uncertain create")
 	}
-	if err = recovered.Rollback(ctx, handle, registry, args); err == nil {
+	if err = recovered.Rollback(callerClient(ctx, caller), handle, registry, args); err == nil {
 		t.Fatal("blindly compensated uncertain create")
 	}
-	snapshot, err := recovered.Status(ctx, handle)
+	snapshot, err := recovered.Status(callerClient(ctx, caller), handle)
 	if err != nil || len(snapshot.Pending) != 1 {
 		t.Fatal(snapshot, err)
 	}
 	decision := omnisdk.TransactionRecovery{Version: snapshot.Version, Resources: []omnisdk.TransactionResolution{{Key: "widget", Outcome: "applied", Version: "stale", Identity: "w-verified"}}}
-	if err = recovered.Recover(ctx, handle, decision); !errors.Is(err, facade.ErrLedgerConflict) {
+	if err = recovered.Recover(callerClient(ctx, caller), handle, decision); !errors.Is(err, facade.ErrLedgerConflict) {
 		t.Fatal("stale recovery accepted", err)
 	}
 	decision.Resources[0].Version = snapshot.Pending[0].Version
-	if err = recovered.Recover(ctx, handle, decision); err != nil {
+	if err = recovered.Recover(callerClient(ctx, caller), handle, decision); err != nil {
 		t.Fatal(err)
 	}
 	if creates.Load() != 1 || deletes.Load() != 0 {
 		t.Fatal("recovery replayed an effect", creates.Load(), deletes.Load())
 	}
-	if err = recovered.Rollback(ctx, handle, registry, args); err != nil {
+	if err = recovered.Rollback(callerClient(ctx, caller), handle, registry, args); err != nil {
 		t.Fatal(err)
 	}
 	if creates.Load() != 1 || deletes.Load() != 1 {
@@ -296,19 +296,19 @@ func TestTransactionOldCapabilityCannotReviveOnSameSessionResume(t *testing.T) {
 	session, _ := omnisdk.NewTransactionSession(caller)
 	defer session.Close()
 	cfg := omnisdk.TransactionConfig{Collection: "tokens", State: t.TempDir()}
-	old, err := session.Begin(context.Background(), cfg)
+	old, err := session.Begin(callerClient(context.Background(), caller), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	session.Close()
-	fresh, err := session.Resume(context.Background(), cfg, old.ID())
+	fresh, err := session.Resume(callerClient(context.Background(), caller), cfg, old.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = session.Commit(context.Background(), old); !errors.Is(err, authorization.ErrDenied) {
+	if err = session.Commit(callerClient(context.Background(), caller), old); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal("old capability revived", err)
 	}
-	if err = session.Commit(context.Background(), fresh); err != nil {
+	if err = session.Commit(callerClient(context.Background(), caller), fresh); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -317,15 +317,15 @@ func TestTransactionCreateWithoutDeclaredInverseIsRejected(t *testing.T) {
 	caller, _ := accessContractCaller(t, true)
 	session, _ := omnisdk.NewTransactionSession(caller)
 	defer session.Close()
-	handle, err := session.Begin(context.Background(), omnisdk.TransactionConfig{Collection: "inverse", State: t.TempDir(), Keys: []string{"widget"}})
+	handle, err := session.Begin(callerClient(context.Background(), caller), omnisdk.TransactionConfig{Collection: "inverse", State: t.TempDir(), Keys: []string{"widget"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	graph, _ := omnisdk.NewGraph([]omnisdk.Node{omnisdk.NewMutationNode("create", widgets, "insert", map[string]string{"size": "M"}, nil, nil)}, nil)
-	if _, err = session.Execute(context.Background(), handle, authRegistry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, omnisdk.Args{}); err == nil || !strings.Contains(err.Error(), "declared inverse") {
+	if _, err = session.Execute(callerClient(context.Background(), caller), handle, authRegistry, graph, []omnisdk.Managed{omnisdk.NewManaged("widget", []string{"create"}, "id", "id")}, omnisdk.Args{}); err == nil || !strings.Contains(err.Error(), "declared inverse") {
 		t.Fatal(err)
 	}
-	if err = session.Commit(context.Background(), handle); err == nil {
+	if err = session.Commit(callerClient(context.Background(), caller), handle); err == nil {
 		t.Fatal("committed aborted transaction")
 	}
 }
@@ -364,7 +364,7 @@ func TestTransactionConcurrentSessionsCannotKidnapAnotherPrincipal(t *testing.T)
 				return
 			}
 			<-start
-			handle, err := session.Begin(ctx, omnisdk.TransactionConfig{Collection: "concurrent", State: state, Keys: []string{"shared"}})
+			handle, err := session.Begin(callerClient(ctx, callers[index%3]), omnisdk.TransactionConfig{Collection: "concurrent", State: state, Keys: []string{"shared"}})
 			results <- result{session, handle, index % 3, err}
 		}(i)
 	}
@@ -386,11 +386,11 @@ func TestTransactionConcurrentSessionsCannotKidnapAnotherPrincipal(t *testing.T)
 	}
 	foreign, _ := omnisdk.NewTransactionSession(callers[(winner.principal+1)%3])
 	defer foreign.Close()
-	if err := foreign.Commit(ctx, winner.handle); !errors.Is(err, authorization.ErrDenied) {
+	if err := foreign.Commit(callerClient(ctx, callers[(winner.principal+1)%3]), winner.handle); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal("foreign session used a handle", err)
 	}
 	winner.session.Close()
-	if _, err := foreign.Resume(ctx, omnisdk.TransactionConfig{Collection: "concurrent", State: state}, winner.handle.ID()); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := foreign.Resume(callerClient(ctx, callers[(winner.principal+1)%3]), omnisdk.TransactionConfig{Collection: "concurrent", State: state}, winner.handle.ID()); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatal("foreign principal resumed transaction", err)
 	}
 }
@@ -403,25 +403,25 @@ func TestTransactionAuthIsOptIn(t *testing.T) {
 	}
 	defer session.Close()
 	cfg := omnisdk.TransactionConfig{Collection: "unprotected", State: t.TempDir()}
-	handle, err := session.Begin(ctx, cfg)
+	handle, err := session.Begin(testClient(ctx), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	denied, _ := accessContractCaller(t, false)
-	if _, err := session.Status(denied.Context(ctx), handle); !errors.Is(err, authorization.ErrDenied) {
+	if _, err := session.Status(testClient(denied.Context(ctx)), handle); !errors.Is(err, authorization.ErrDenied) {
 		t.Fatalf("protected context bypassed: %v", err)
 	}
 	session.Close()
 	resumed, _ := omnisdk.NewTransactionSession(nil)
 	defer resumed.Close()
-	handle, err = resumed.Resume(ctx, cfg, handle.ID())
+	handle, err = resumed.Resume(testClient(ctx), cfg, handle.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := resumed.Commit(ctx, handle); err != nil {
+	if err := resumed.Commit(testClient(ctx), handle); err != nil {
 		t.Fatal(err)
 	}
-	if status, err := omnisdk.InspectTransaction(ctx, cfg, handle.ID(), omnisdk.Args{}); err != nil || status != "committed" {
+	if status, err := omnisdk.InspectTransaction(testClient(ctx), cfg, handle.ID(), omnisdk.Args{}); err != nil || status != "committed" {
 		t.Fatal(status, err)
 	}
 }
@@ -434,11 +434,11 @@ func TestTransactionImplicitCreatesAreDistinctAndResourceLocked(t *testing.T) {
 	second, _ := omnisdk.NewTransactionSession(nil)
 	defer first.Close()
 	defer second.Close()
-	handle, err := first.Begin(ctx, cfg)
+	handle, err := first.Begin(testClient(ctx), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := second.Begin(ctx, cfg)
+	other, err := second.Begin(testClient(ctx), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func TestTransactionImplicitCreatesAreDistinctAndResourceLocked(t *testing.T) {
 	}
 	args := omnisdk.Args{Endpoint: server.URL}
 	for range 2 {
-		rows, openErr := first.Plan(handle, registry, graph, nil, args).Open(ctx)
+		rows, openErr := first.Plan(handle, registry, graph, nil, args).Open(testClient(ctx))
 		if openErr != nil {
 			t.Fatal(openErr)
 		}
@@ -473,7 +473,7 @@ func TestTransactionImplicitCreatesAreDistinctAndResourceLocked(t *testing.T) {
 	if creates.Load() != 2 {
 		t.Fatal("SQL creates were deduplicated", creates.Load())
 	}
-	if _, err = second.Plan(other, registry, graph, nil, args).Open(ctx); !errors.Is(err, facade.ErrLeaseHeld) {
+	if _, err = second.Plan(other, registry, graph, nil, args).Open(testClient(ctx)); !errors.Is(err, facade.ErrLeaseHeld) {
 		t.Fatalf("concurrent same-resource mutation was not blocked: %v", err)
 	}
 	if creates.Load() != 2 {
@@ -482,11 +482,11 @@ func TestTransactionImplicitCreatesAreDistinctAndResourceLocked(t *testing.T) {
 	first.Close()
 	resumed, _ := omnisdk.NewTransactionSession(nil)
 	defer resumed.Close()
-	handle, err = resumed.Resume(ctx, cfg, handle.ID())
+	handle, err = resumed.Resume(testClient(ctx), cfg, handle.ID())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = resumed.Rollback(ctx, handle, registry, args); err != nil {
+	if err = resumed.Rollback(testClient(ctx), handle, registry, args); err != nil {
 		t.Fatal(err)
 	}
 	if deletes.Load() != 2 {

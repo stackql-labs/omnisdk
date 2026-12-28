@@ -745,7 +745,18 @@ func (r *durableRecords) Close() error {
 // Args.IACRollback opts into compensation under retained mutation-target locks;
 // a create is deleted by its resource's AddressedBy, reporting what could not reverse. Opening the plan performs the run;
 // its rows are the graph's rows, and a failed run adds a final row saying what was compensated.
-func ConvergeGraph(registry, name, state, runID string, g Graph, managed []Managed, args Args) (Plan, error) {
+func ConvergeGraph(call ClientContext, registry, name, state, runID string, g Graph, managed []Managed, args Args) (Plan, error) {
+	args, err := configureCall(call, args)
+	if err != nil {
+		return nil, err
+	}
+	if err = call.Policies().Coordination().AllowState(call.Scope(), state, name); err != nil {
+		return nil, err
+	}
+	p, err := compileConvergeGraph(registry, name, state, runID, g, managed, args)
+	return bindPlan(call, p, err)
+}
+func compileConvergeGraph(registry, name, state, runID string, g Graph, managed []Managed, args Args) (Plan, error) {
 	switch {
 	case name == "":
 		return nil, fmt.Errorf("omnisdk: collection name is required")
@@ -791,7 +802,7 @@ func ConvergeGraph(registry, name, state, runID string, g Graph, managed []Manag
 	// Planned now, against no state, so a graph that cannot run is refused before anything is held.
 	probe := args
 	probe.managed = &managedRun{name: name, nodes: nodes}
-	if _, err := NewGraphQuery(registry, g, probe); err != nil {
+	if _, err := compileNewGraphQuery(registry, g, probe); err != nil {
 		return nil, err
 	}
 	if runID == "" {
@@ -854,7 +865,12 @@ func holdWithTTL(ctx context.Context, state, name, runID string, ttl time.Durati
 	return h, nil
 }
 
-func (p *convergeGraphPlan) Open(ctx context.Context) (Rows, error) {
+func (p *convergeGraphPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	var accessErr error
 	ctx, accessErr = authorizeExecution(ctx, p.args, facade.Permission{Resource: "collection/" + p.name, Action: "converge"})
 	if accessErr != nil {
@@ -875,11 +891,11 @@ func (p *convergeGraphPlan) Open(ctx context.Context) (Rows, error) {
 	}
 	a := p.args
 	a.managed = run
-	pl, err := NewGraphQuery(p.registry, p.g, a)
+	pl, err := compileNewGraphQuery(p.registry, p.g, a)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(clientOf(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1051,7 +1067,7 @@ func deleteOne(ctx context.Context, registry string, e appliedEffect, args Args)
 		}
 		params[e.resource.AddressedBy()] = e.identity
 		var err error
-		params, err = InverseParameters(registry, e.address, e.inverseMethod, params, args.documentOptions()...)
+		params, err = lookupInverseParameters(registry, e.address, e.inverseMethod, params, args.documentOptions()...)
 		if err != nil {
 			return err
 		}
@@ -1064,11 +1080,11 @@ func deleteOne(ctx context.Context, registry string, e appliedEffect, args Args)
 	if err != nil {
 		return err
 	}
-	pl, err := NewGraphQuery(registry, g, args)
+	pl, err := compileNewGraphQuery(registry, g, args)
 	if err != nil {
 		return err
 	}
-	rows, err := pl.Open(ctx)
+	rows, err := pl.Open(clientOf(ctx))
 	if err != nil {
 		return err
 	}

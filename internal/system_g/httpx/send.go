@@ -120,8 +120,7 @@ func (e *sendExchange) send(ctx context.Context, rec facade.Record) (int, []byte
 	if err := facade.CheckTransport(ctx, "transport/http/"+req.URL.Host, req.Method); err != nil {
 		return 0, nil, err
 	}
-	trace.Charge(ctx, 1, 0, 0)
-	resp, err := client.Do(req)
+	resp, err := dispatch(client, req)
 	if err != nil {
 		return 0, nil, refusedDestination(err)
 	}

@@ -14,7 +14,13 @@ func executionContext(ctx context.Context, args Args) (context.Context, error) {
 		return nil, err
 	}
 	if args.Caller != nil {
-		ctx = args.Caller.Context(ctx)
+		c := clientOf(ctx)
+		if c == nil || c.Policies().IAM().Caller() == nil || args.Caller.Principal() == nil || args.Caller.Principal().ID() != c.Scope().EffectivePrincipal() {
+			return nil, authorization.ErrDenied
+		}
+		if !facade.AccessEnabled(ctx) {
+			ctx = c.Policies().IAM().Caller().Context(ctx)
+		}
 	}
 	if (args.RequireCaller || args.Caller != nil) && !facade.AccessEnabled(ctx) {
 		return nil, fmt.Errorf("%w: authenticated caller is required", authorization.ErrDenied)
@@ -43,7 +49,12 @@ type accessPlan struct {
 	permissions []facade.Permission
 }
 
-func (p accessPlan) Open(ctx context.Context) (Rows, error) {
+func (p accessPlan) Open(call ClientContext) (Rows, error) {
+	ctx, callErr := executionCall(call)
+	if callErr != nil {
+		return nil, callErr
+	}
+
 	ctx, err := authorizeExecution(ctx, p.args, p.permissions...)
 	if err != nil {
 		return nil, err
@@ -51,5 +62,5 @@ func (p accessPlan) Open(ctx context.Context) (Rows, error) {
 	if p.Plan == nil {
 		return nil, fmt.Errorf("omnisdk: missing queryable plan")
 	}
-	return p.Plan.Open(ctx)
+	return p.Plan.Open(clientOf(ctx))
 }

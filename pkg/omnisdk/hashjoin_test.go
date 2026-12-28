@@ -176,7 +176,7 @@ func TestRunReplayLimit(t *testing.T) {
 	var entries []*replayEntry
 	for _, key := range []string{"x", "y"} {
 		entries = append(entries, store.entry(key, func() facade.Records {
-			return staticOp{rows: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}}}.Open(ctx)
+			return staticOp{rows: []map[string]any{{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}}}.Open(testClient(ctx))
 		}))
 	}
 	total := 0

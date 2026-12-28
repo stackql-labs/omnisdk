@@ -82,7 +82,7 @@ func TestPhysicalCandidates(t *testing.T) {
 				"k": estimatedRelation{Relation: left, scan: omnisdk.ReadEstimate{Rows: 3, TransferBytes: 60, WorkingBytes: 8}},
 				"i": estimatedRelation{Relation: right, equivalent: !tc.restricted, scan: omnisdk.ReadEstimate{Rows: 4, TransferBytes: 120, WorkingBytes: 8}, lookup: omnisdk.ReadEstimate{Rows: 2, TransferBytes: 10, WorkingBytes: 8}},
 			}
-			res, reports, err := omnisdk.ResolveWithBudget(q, tables, sqlfn.SQLite, tc.budget)
+			res, reports, err := omnisdk.ResolveWithBudget(testClient(nil), q, tables, sqlfn.SQLite, tc.budget)
 			if tc.method == "" {
 				if !errors.Is(err, omnisdk.ErrNoCandidate) || res != nil {
 					t.Fatalf("%v %v", reports, err)
@@ -110,7 +110,7 @@ func TestPhysicalCandidates(t *testing.T) {
 				changed := item
 				changed.scan.Requests = 10
 				tables["i"] = changed
-				_, alt, err := omnisdk.ResolveWithBudget(q, tables, sqlfn.SQLite, tc.budget)
+				_, alt, err := omnisdk.ResolveWithBudget(testClient(nil), q, tables, sqlfn.SQLite, tc.budget)
 				if err != nil || len(alt) == 0 || !alt[0].Selected || alt[0].Sites[1].Method != "bind" {
 					t.Fatalf("scan cost ignored: %v %v", alt, err)
 				}
@@ -130,7 +130,7 @@ func TestPhysicalCandidates(t *testing.T) {
 			}
 			usage := new(observedStages)
 			args := omnisdk.Args{SiteObserver: usage, Relations: map[string]omnisdk.Relation{left.Address(): left, right.Address(): right}, SQLPlanning: tc.budget}
-			p, err := omnisdk.Prepare("unused", omnisdk.SQLStatement(q, tables), omnisdk.NoWAL(), args)
+			p, err := omnisdk.Prepare(testClient(nil), "unused", omnisdk.SQLStatement(q, tables), omnisdk.NoWAL(), args)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +161,7 @@ func TestPlanningRejectsOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	tbl := estimatedRelation{Relation: r, scan: omnisdk.ReadEstimate{Requests: math.MaxUint64}}
-	_, reports, err := omnisdk.ResolveWithBudget(q, map[string]omnisdk.Table{"x": tbl, "y": tbl}, sqlfn.SQLite, omnisdk.PlanningBudget{MaxRequests: math.MaxUint64})
+	_, reports, err := omnisdk.ResolveWithBudget(testClient(nil), q, map[string]omnisdk.Table{"x": tbl, "y": tbl}, sqlfn.SQLite, omnisdk.PlanningBudget{MaxRequests: math.MaxUint64})
 	if !errors.Is(err, omnisdk.ErrNoCandidate) || len(reports) != 1 || !reports[0].Overflow {
 		t.Fatalf("reports=%v err=%v", reports, err)
 	}
