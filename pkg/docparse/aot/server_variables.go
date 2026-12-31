@@ -17,6 +17,7 @@ type EnvVarSelector struct {
 
 type ServerVariableSpec struct {
 	Default     string          `json:"default,omitempty" yaml:"default"`
+	Enum        []string        `json:"enum,omitempty" yaml:"enum"`
 	Environment string          `json:"x-stackQL-envVar,omitempty" yaml:"x-stackQL-envVar"`
 	Selector    *EnvVarSelector `json:"x-stackQL-envVarSelector,omitempty" yaml:"x-stackQL-envVarSelector"`
 }
@@ -37,11 +38,17 @@ func CloneServerVariableSpecs(specs map[string]ServerVariableSpec) map[string]Se
 	return cloned
 }
 
+// Permits reports whether value is one of the declared enum values; a variable without an enum permits any value.
+func (s ServerVariableSpec) Permits(value string) bool {
+	return len(s.Enum) == 0 || slices.Contains(s.Enum, value)
+}
+
 func NewServerVariableResolver(spec ServerVariableSpec) VariableResolver {
 	return serverVariableResolver{spec: cloneServerVariableSpec(spec)}
 }
 
 func cloneServerVariableSpec(spec ServerVariableSpec) ServerVariableSpec {
+	spec.Enum = slices.Clone(spec.Enum)
 	if spec.Selector != nil {
 		selector := *spec.Selector
 		selector.Values = maps.Clone(selector.Values)

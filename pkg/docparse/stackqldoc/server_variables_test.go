@@ -60,3 +60,45 @@ components:
 		t.Fatal("method metadata is mutable")
 	}
 }
+
+func TestServerVariableEnumIsRetained(t *testing.T) {
+	doc, err := stackqldoc.Parse([]byte(`openapi: 3.0.0
+servers:
+  - url: '{protocol}://{cluster_addr}/'
+    variables:
+      cluster_addr:
+        default: localhost
+      protocol:
+        default: https
+        enum: [https, http]
+paths:
+  /items:
+    get:
+      responses:
+        '200': {description: ok}
+components:
+  x-stackQL-resources:
+    items:
+      methods:
+        select: {operation: {$ref: '#/paths/~1items/get'}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	methods, err := doc.Methods("items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := methods[0].(aot.ServerVariableSpecs).ServerVariableSpecs()
+	protocol := specs["protocol"]
+	if !protocol.Permits("http") || protocol.Permits("gopher") {
+		t.Fatalf("protocol enum=%v", protocol.Enum)
+	}
+	if !specs["cluster_addr"].Permits("127.0.0.1:1") {
+		t.Fatal("a variable without an enum must permit any value")
+	}
+	protocol.Enum[0] = "corrupted"
+	if methods[0].(aot.ServerVariableSpecs).ServerVariableSpecs()["protocol"].Enum[0] != "https" {
+		t.Fatal("enum metadata is mutable")
+	}
+}
